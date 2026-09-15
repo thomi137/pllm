@@ -1,0 +1,12 @@
+[package]
+name = "pllm-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+candle-core.workspace = true
+candle-nn.workspace = true
+pllm-tokenizer.workspace = true

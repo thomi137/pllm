@@ -8,9 +8,10 @@
 Milestones are sequential. Each is independently runnable and independently
 instructive. Do not start the next before the previous passes its tests.
 
-State on 2026-09-14: **M1 and M2 done** — `cargo test` 19 passed across both
-crates. M1 on 11 MB of German news, 500 merges: 2.35 bytes/token. M2: XOR
-converges to f64 saturation, gradients verified numerically. Next up is M3.
+State on 2026-09-15: **M1, M2 and M3 done** — `cargo test` 30 passed across
+three crates. M1: 2.35 bytes/token on 11 MB of German news. M2: XOR converges,
+gradients verified numerically. M3: bigram val loss 4.58 against a unigram
+baseline of 6.20. Next up is M4.
 
 ---
 
@@ -152,12 +153,13 @@ Architecture only comes after the loop stands.
 
 ### Definition of done
 
-- [ ] Load corpus, tokenize, split train/val (e.g. 90/10)
-- [ ] Batch sampler: random windows, `[B, T]` input and `[B, T]` target
+- [x] Load corpus, tokenize, split train/val (e.g. 90/10)
+- [x] Batch sampler: random windows, `[B, T]` input and `[B, T]` target
       shifted by one
-- [ ] Embedding table `[vocab, vocab]` as logits, cross-entropy loss
-- [ ] Loss drops visibly below the unigram baseline loss
-- [ ] `generate()` samples autoregressively and produces (bad) text
+- [x] Embedding table `[vocab, vocab]` as logits, cross-entropy loss
+- [x] Loss drops visibly below the unigram baseline loss
+- [x] `generate()` samples autoregressively and produces (bad) text
+      ([history/m3-bigram.md](history/m3-bigram.md))
 
 ### What you will observe
 
