@@ -67,3 +67,9 @@ Feel free to use your own. But you'll see that even your superfast gaming engine
 
 <a id=5>[5]</a>
 [Phuong & Hutter (2022) - "Formal Algorithms for Transformers"](https://arxiv.org/pdf/2207.09238)
+
+<a id=6>[6]</a>
+[Diederik P. Kingma, Jimmy Ba (2014) - "Adam: A Method for Stochastic Optimization"](https://arxiv.org/pdf/1412.6980)
+
+<a id=7>[7]</a>
+[Loshchilov & Hutter (2017) - "Decoupled Weight Decay Regularization"](https://arxiv.org/pdf/1711.05101)
