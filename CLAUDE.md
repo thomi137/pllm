@@ -9,7 +9,7 @@ This repo separates four layers. Respect the boundaries — put changes in the r
 | File | Holds | Status |
 |------|-------|--------|
 | [context/intent.md](context/intent.md) | The *why* and *what*: purpose, success criteria, non-goals, milestones, constraints | Exists — **source of truth for scope** |
-| `context/design.md` | The *how*: design decisions and their rationale | Referenced by intent.md, not yet written |
+| [context/design.md](context/design.md) | The *how*: design decisions and their rationale | Exists |
 | `context/tasks.md` | The ordered work queue | Referenced by intent.md, not yet written |
 | `CLAUDE.md` (this file) | Agent operating rules | — |
 
@@ -75,4 +75,4 @@ CI is scoped to `cargo test` and `cargo clippy` only (intent.md §3).
 
 ## Open questions
 
-Unresolved in intent.md §9 — do not settle these unilaterally: choice of corpus (German vs English materially changes tokenizer behaviour); learned vs sinusoidal positional encoding; whether `autograd` stays in the repo as documentation after the bigram milestone.
+All three intent.md §9 questions are settled: the corpus is German, `autograd` stays as documentation, positional encoding is learned (design.md D2). New open questions go in intent.md §9 — do not settle them unilaterally.

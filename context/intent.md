@@ -117,8 +117,9 @@ is recorded in `design.md`. Do not revisit it here.
   (Leipzig), 11 MB, in `data/`. Measured at 2.35 bytes/token with 500 merges.
   An English comparison is still worth running (M6), but the project's corpus
   is German.
-- Character-level positional encoding: learned or sinusoidal? Learned is
-  simpler; sinusoidal is more instructive. Decide in `design.md`.
+- ~~Positional encoding: learned or sinusoidal?~~ **Settled 2026-12-09:
+  learned**, as in GPT-2. Rationale in [design.md](design.md) (D2);
+  sinusoidal stays a candidate M6 experiment.
 - ~~Does M2 stay in the repo as documentation, or get deleted after M3?~~
   **Settled 2026-09-15: it stays**, as the reference implementation of the
   chain rule. It remains a dead end — nothing depends on it.
