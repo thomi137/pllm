@@ -42,7 +42,12 @@ impl Value {
     }
 
     fn from_op(data: f64, parents: Vec<(Value, f64)>, op: &'static str) -> Self {
-        Value(Rc::new(RefCell::new(Node { data, grad: 0.0, parents, op })))
+        Value(Rc::new(RefCell::new(Node {
+            data,
+            grad: 0.0,
+            parents,
+            op,
+        })))
     }
 
     pub fn data(&self) -> f64 {
@@ -294,8 +299,16 @@ mod tests {
         out.backward();
 
         assert!((out.data() - f(a0, b0)).abs() < 1e-12);
-        assert!((a.grad() - numeric_grad(|v| f(v, b0), a0)).abs() < 1e-5, "da: {}", a.grad());
-        assert!((b.grad() - numeric_grad(|v| f(a0, v), b0)).abs() < 1e-5, "db: {}", b.grad());
+        assert!(
+            (a.grad() - numeric_grad(|v| f(v, b0), a0)).abs() < 1e-5,
+            "da: {}",
+            a.grad()
+        );
+        assert!(
+            (b.grad() - numeric_grad(|v| f(a0, v), b0)).abs() < 1e-5,
+            "db: {}",
+            b.grad()
+        );
     }
 
     #[test]

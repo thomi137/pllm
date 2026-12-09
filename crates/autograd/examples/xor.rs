@@ -1,8 +1,8 @@
 // Trains a 2-4-1 network on XOR and prints the loss as it falls.
 //
 //   cargo run --release -p pllm-autograd --example xor
-use pllm_autograd::nn::{Activation, Mlp, mse};
 use pllm_autograd::Value;
+use pllm_autograd::nn::{Activation, Mlp, mse};
 
 fn main() {
     // Arguments: [tanh|relu] [learning_rate] [seed]
@@ -11,7 +11,9 @@ fn main() {
         Some("relu") => Activation::Relu,
         _ => Activation::Tanh,
     };
-    let lr: f64 = args.get(2).map_or(0.1, |s| s.parse().expect("learning rate"));
+    let lr: f64 = args
+        .get(2)
+        .map_or(0.1, |s| s.parse().expect("learning rate"));
     let seed: u64 = args.get(3).map_or(1234, |s| s.parse().expect("seed"));
 
     let inputs = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
@@ -42,6 +44,9 @@ fn main() {
     println!("\nfinal:");
     for (row, &t) in inputs.iter().zip(&targets) {
         let x: Vec<Value> = row.iter().map(|&v| Value::new(v)).collect();
-        println!("  {row:?} -> {:+.4}  (target {t:+.0})", net.forward(&x).remove(0).data());
+        println!(
+            "  {row:?} -> {:+.4}  (target {t:+.0})",
+            net.forward(&x).remove(0).data()
+        );
     }
 }

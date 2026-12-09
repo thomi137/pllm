@@ -92,7 +92,9 @@ pub struct Layer {
 impl Layer {
     pub fn new(inputs: usize, outputs: usize, rng: &mut Rng, activation: Activation) -> Self {
         Layer {
-            neurons: (0..outputs).map(|_| Neuron::new(inputs, rng, activation)).collect(),
+            neurons: (0..outputs)
+                .map(|_| Neuron::new(inputs, rng, activation))
+                .collect(),
         }
     }
 
@@ -120,7 +122,11 @@ impl Mlp {
             .map(|i| {
                 // The output layer stays linear — squashing it would cap the
                 // range the loss can pull the prediction into.
-                let activation = if i == last { Activation::Linear } else { hidden };
+                let activation = if i == last {
+                    Activation::Linear
+                } else {
+                    hidden
+                };
                 Layer::new(sizes[i], sizes[i + 1], &mut rng, activation)
             })
             .collect();
