@@ -1,10 +1,10 @@
-// Trains a BPE-Tokenizer on a Corpus and writes to a merge table.
+// Trains a BPE tokenizer on a corpus and writes its merge table.
 //
 //   cargo run --release -p pllm-tokenizer --example train_bpe -- \
-//       data/deu_news_2024_100K-sentences.txt 500 out/bpe-de.txt
+//       data/deu_news_2025_100K-sentences.txt 500 out/bpe-de.txt
 //
 // Arguments: <corpus> [num_merges=500] [output=out/bpe.txt]
-use pllm_tokenizer::Bpe;
+use pllm_tokenizer::{Bpe, clean};
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -23,7 +23,7 @@ pub fn main() -> ExitCode {
     let raw = match fs::read_to_string(corpus_path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Korpus '{corpus_path}' nicht lesbar: {e}");
+            eprintln!("cannot read corpus '{corpus_path}': {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -46,7 +46,11 @@ pub fn main() -> ExitCode {
     let ratio = sample.len() as f32 / ids.len() as f32;
     println!("Compression: {ratio:.2} bytes/token");
 
-    assert_eq!(bpe.decode(&ids), sample, "round trip from encode to decode not working!");
+    assert_eq!(
+        bpe.decode(&ids),
+        sample,
+        "round trip from encode to decode not working!"
+    );
     println!("round-trip: ok");
 
     // Short Demo in German (allos compound words).
@@ -56,7 +60,11 @@ pub fn main() -> ExitCode {
     for id in bpe.encode(demo) {
         print!("[{}]", bpe.token_repr(id));
     }
-    println!("\n  {} Tokens for {} Bytes", bpe.encode(demo).len(), demo.len());
+    println!(
+        "\n  {} Tokens for {} Bytes",
+        bpe.encode(demo).len(),
+        demo.len()
+    );
 
     // The longest tokens say what the corpus repeats most.
     println!("\nLongest tokens:");
@@ -66,32 +74,15 @@ pub fn main() -> ExitCode {
 
     // Save
     if let Some(dir) = Path::new(out_path).parent() {
-        fs::create_dir_all(dir).expect("Output-Verzeichnis");
+        fs::create_dir_all(dir).expect("create output directory");
     }
-    fs::write(out_path, bpe.to_string_repr()).expect("schreiben");
-    println!("\nGeschrieben: {out_path}");
+    fs::write(out_path, bpe.to_string_repr()).expect("write output file");
+    println!("\nWritten: {out_path}");
 
     // Same table, human side: ids only in the file above, text here.
     let readable_path = format!("{out_path}.readable.txt");
-    fs::write(&readable_path, bpe.merge_table()).expect("schreiben");
-    println!("Geschrieben: {readable_path}");
+    fs::write(&readable_path, bpe.merge_table()).expect("write output file");
+    println!("Written: {readable_path}");
 
     ExitCode::SUCCESS
-
-}
-
-fn clean(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for line in raw.lines() {
-        let text = match line.split_once('\t') {
-            Some((id, rest)) if id.chars().all(|c| c.is_ascii_digit()) => rest,
-            _ => line,
-        };
-        let text = text.trim();
-        if !text.is_empty() {
-            out.push_str(text);
-            out.push('\n');
-        }
-    }
-    out
 }

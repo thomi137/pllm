@@ -25,7 +25,11 @@ impl Bpe {
         for b in 0u32..256 {
             vocab.insert(b, vec![b as u8]);
         }
-        Self { ranks: HashMap::new(), merges: Vec::new(), vocab }
+        Self {
+            ranks: HashMap::new(),
+            merges: Vec::new(),
+            vocab,
+        }
     }
 
     pub fn vocab_size(&self) -> usize {
@@ -208,10 +212,16 @@ impl Bpe {
         let mut bpe = Bpe::new();
         for (i, line) in lines.filter(|l| !l.trim().is_empty()).enumerate() {
             let mut parts = line.split_whitespace();
-            let a: u32 = parts.next().ok_or("Paar unvollständig")?
-                .parse().map_err(|e| format!("{e}"))?;
-            let b: u32 = parts.next().ok_or("Paar unvollständig")?
-                .parse().map_err(|e| format!("{e}"))?;
+            let a: u32 = parts
+                .next()
+                .ok_or("Paar unvollständig")?
+                .parse()
+                .map_err(|e| format!("{e}"))?;
+            let b: u32 = parts
+                .next()
+                .ok_or("Paar unvollständig")?
+                .parse()
+                .map_err(|e| format!("{e}"))?;
 
             let new_id = 256 + i as u32;
             let mut bytes = bpe.vocab.get(&a).ok_or("unbekannte ID")?.clone();
@@ -223,6 +233,72 @@ impl Bpe {
         }
         Ok(bpe)
     }
+}
+
+/// The `char` starting at byte offset `i`, if `i` is on a char boundary.
+fn char_at(text: &str, i: usize) -> Option<char> {
+    text.get(i..).and_then(|s| s.chars().next())
+}
+
+/// First line of every file written by [`ids_to_bytes`].
+const IDS_HEADER: &[u8] = b"pllm ids v1\n";
+
+/// Serialises token ids for reuse elsewhere (e.g. the `model` crate's
+/// training loop), without re-running `encode()` every time.
+///
+/// Format: an ASCII header line `"pllm ids v1\n"`, then every id as a raw
+/// little-endian `u16`. `u16` because a realistic vocab (a few hundred to a
+/// few thousand merges) fits easily, and it halves the file versus `u32`.
+/// Errors instead of silently truncating if a vocab ever grows past 65535.
+pub fn ids_to_bytes(ids: &[u32]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::from(IDS_HEADER);
+    for &id in ids {
+        let id: u16 = id
+            .try_into()
+            .map_err(|_| format!("id {id} does not fit in u16"))?;
+        out.extend_from_slice(&id.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// Inverse of [`ids_to_bytes`].
+pub fn ids_from_bytes(bytes: &[u8]) -> Result<Vec<u32>, String> {
+    let body = bytes
+        .strip_prefix(IDS_HEADER)
+        .ok_or("unknown header, expected \"pllm ids v1\"")?;
+    if body.len() % 2 != 0 {
+        return Err(format!(
+            "{} bytes is not a whole number of u16 ids",
+            body.len()
+        ));
+    }
+    Ok(body
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]) as u32)
+        .collect())
+}
+
+/// Strips the Leipzig corpus's `id<TAB>sentence` line prefixes and drops
+/// blank lines.
+///
+/// Lives here, not in each caller, because the merge table and every model
+/// trained on it must see the *same* text. When the model crate once skipped
+/// this, sentence numbers became frequent tokens the tokenizer had never been
+/// trained on, and the loss looked better for it (history/m3-bigram.md).
+pub fn clean(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let text = match line.split_once('\t') {
+            Some((id, rest)) if id.chars().all(|c| c.is_ascii_digit()) => rest,
+            _ => line,
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            out.push_str(text);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Splits text into chunks that BPE may not merge across.
@@ -242,38 +318,9 @@ impl Bpe {
 /// Digits are emitted one at a time on purpose: otherwise `"1234"` is cut
 /// into `"12"+"34"` or `"1"+"234"` depending on corpus frequency, and the
 /// same number gets different tokens in different contexts.
-fn char_at(text: &str, i: usize) -> Option<char> {
-    text.get(i..).and_then(|s| s.chars().next())
-}
-
-/// Serialises token ids for reuse elsewhere (e.g. the `model` crate's
-/// training loop), without re-running `encode()` every time.
-///
-/// Format: an ASCII header line `"pllm ids v1\n"`, then every id as a raw
-/// little-endian `u16`. `u16` because a realistic vocab (a few hundred to a
-/// few thousand merges) fits easily, and it halves the file versus `u32`.
-/// Errors instead of silently truncating if a vocab ever grows past 65535.
-pub fn ids_to_bytes(ids: &[u32]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::from(b"pllm ids v1\n".as_slice());
-    for &id in ids {
-        let id: u16 = id.try_into().map_err(|_| format!("id {id} does not fit in u16"))?;
-        out.extend_from_slice(&id.to_le_bytes());
-    }
-    Ok(out)
-}
-
-pub fn ids_from_bytes(bytes: &[u8]) -> Result<Vec<u32>, String> {
-    let header = b"pllm ids v1\n";
-    let body = bytes.strip_prefix(header.as_slice()).ok_or("unbekannter Header")?;
-    if body.len() % 2 != 0 {
-        return Err(format!("{} ist keine gerade Anzahl Bytes", body.len()));
-    }
-    Ok(body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u32).collect())
-}
-
 pub fn split_chunks(text: &str) -> Vec<&str> {
     let mut chunks = Vec::new();
-    let mut i = 0; // Byte-Index
+    let mut i = 0; // byte index, not char index
 
     while i < text.len() {
         let start = i;
@@ -283,30 +330,39 @@ pub fn split_chunks(text: &str) -> Vec<&str> {
         // but only if there is a non-whitespace. ' ' is 1 byte, so
         // j + 1 is the position of the (beginning) of the next char.
         if char_at(text, j) == Some(' ')
-            && matches!(char_at(text, j + 1), Some(c) if !c.is_whitespace()){
+            && matches!(char_at(text, j + 1), Some(c) if !c.is_whitespace())
+        {
             j += 1;
-        } 
+        }
 
         let c = char_at(text, j).expect("j < text.len()");
 
         if c.is_alphabetic() {
             while let Some(c) = char_at(text, j) {
-                if !c.is_alphabetic() { break }
+                if !c.is_alphabetic() {
+                    break;
+                }
                 j += c.len_utf8();
             }
         } else if c.is_numeric() {
             j += c.len_utf8(); // eine Ziffer pro Chunk
         } else if !c.is_whitespace() {
             while let Some(c) = char_at(text, j) {
-                if c.is_whitespace() || c.is_alphanumeric() { break }
+                if c.is_whitespace() || c.is_alphanumeric() {
+                    break;
+                }
                 j += c.len_utf8();
             }
         } else {
             let mut last_space = None;
             let mut n = 0;
             while let Some(c) = char_at(text, j) {
-                if !c.is_whitespace() { break }
-                if c == ' ' { last_space = Some(j); }
+                if !c.is_whitespace() {
+                    break;
+                }
+                if c == ' ' {
+                    last_space = Some(j);
+                }
                 j += c.len_utf8();
                 n += 1;
             }
@@ -314,7 +370,9 @@ pub fn split_chunks(text: &str) -> Vec<&str> {
             // aber nur bei einem Run von mindestens zwei Zeichen.
             if j < text.len() && n > 1 {
                 if let Some(pos) = last_space {
-                    if pos + 1 == j { j = pos; }
+                    if pos + 1 == j {
+                        j = pos;
+                    }
                 }
             }
         }
@@ -374,7 +432,10 @@ mod tests {
     #[test]
     fn chunks_keep_the_leading_space() {
         assert_eq!(split_chunks("der Hund"), vec!["der", " Hund"]);
-        assert_eq!(split_chunks("Hallo, Welt!\n"), vec!["Hallo", ",", " Welt", "!", "\n"]);
+        assert_eq!(
+            split_chunks("Hallo, Welt!\n"),
+            vec!["Hallo", ",", " Welt", "!", "\n"]
+        );
         assert_eq!(split_chunks("  x"), vec![" ", " x"]);
     }
 
@@ -457,7 +518,10 @@ mod tests {
         let top = bpe.longest_tokens(5);
         assert_eq!(top.len(), 5);
         for pair in top.windows(2) {
-            assert!(pair[0].1.chars().count() >= pair[1].1.chars().count(), "{top:?}");
+            assert!(
+                pair[0].1.chars().count() >= pair[1].1.chars().count(),
+                "{top:?}"
+            );
         }
         assert!(top[0].1.contains("Donaudampfschifffahrt"), "{top:?}");
     }
@@ -486,5 +550,24 @@ mod tests {
     #[test]
     fn ids_reject_unknown_header() {
         assert!(ids_from_bytes(b"not the right header\n").is_err());
+    }
+
+    #[test]
+    fn ids_reject_odd_byte_count() {
+        let mut bytes = ids_to_bytes(&[1, 2]).unwrap();
+        bytes.pop();
+        assert!(ids_from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn clean_strips_leading_ids_only() {
+        let raw = "1\tDer Hund bellt.\n42\tDie Katze schläft.\nOhne Nummer.\nx9\tKeine Zahl.\n";
+        let cleaned = clean(raw);
+
+        assert_eq!(
+            cleaned,
+            "Der Hund bellt.\nDie Katze schläft.\nOhne Nummer.\nx9\tKeine Zahl.\n"
+        );
+        assert!(!cleaned.contains('4'), "sentence ids leak into the corpus");
     }
 }
