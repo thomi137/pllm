@@ -117,6 +117,20 @@ pub fn estimate_loss(
     Ok(total / batches as f64)
 }
 
+/// A model whose table is all zeros, so every logit is equal and the predicted
+/// distribution is exactly uniform.
+///
+/// Not useful for training — it exists so the loss can be checked against a
+/// known number. A randomly initialised model lands *near* `ln(V)` but not on
+/// it, and by an amount that depends on candle's own RNG.
+pub fn zeroed(vocab_size: usize, device: &Device) -> Result<BigramModel> {
+    let weights = Tensor::zeros((vocab_size, vocab_size), DType::F32, device)?;
+    Ok(BigramModel {
+        table: Embedding::new(weights, vocab_size),
+        vocab_size,
+    })
+}
+
 /// Builds a model with a fresh set of variables on the CPU.
 pub fn new_on_cpu(vocab_size: usize) -> Result<(BigramModel, candle_nn::VarMap)> {
     let varmap = candle_nn::VarMap::new();
@@ -141,9 +155,41 @@ mod tests {
     }
 
     #[test]
-    fn untrained_loss_is_near_the_uniform_baseline() {
-        // Random weights predict nothing, so the loss must sit at ln(V) —
-        // if it starts much lower, the model is seeing its targets.
+    fn a_uniform_model_loses_exactly_ln_v() {
+        // Equal logits everywhere means the prediction is the uniform
+        // distribution, whose cross-entropy is ln(V) by definition. This pins
+        // the loss arithmetic to a number derived on paper, with no RNG in it.
+        let vocab = 64;
+        let model = zeroed(vocab, &Device::Cpu).unwrap();
+        let data = Dataset::new((0..2000u32).map(|i| i % vocab as u32).collect(), vocab, 0.1);
+        let mut rng = Rng::new(7);
+
+        let loss = estimate_loss(
+            &model,
+            &data,
+            Split::Train,
+            5,
+            BatchShape {
+                batch: 16,
+                block: 8,
+            },
+            &mut rng,
+            &Device::Cpu,
+        )
+        .unwrap();
+        assert!((loss - uniform_baseline(vocab)).abs() < 1e-5, "{loss}");
+    }
+
+    #[test]
+    fn an_untrained_model_starts_above_the_uniform_baseline() {
+        // Random weights carry no information about the data, so the loss
+        // cannot beat ln(V) — it sits somewhat above it, because unequal
+        // logits are *worse* than uniform when they are unrelated to the
+        // targets. A start below the baseline means the model is seeing its
+        // targets.
+        //
+        // How far above depends on candle's own RNG, which this test does not
+        // seed, so the upper bound is deliberately loose.
         let vocab = 64;
         let (model, _vm) = new_on_cpu(vocab).unwrap();
         let data = Dataset::new((0..2000u32).map(|i| i % vocab as u32).collect(), vocab, 0.1);
@@ -163,7 +209,11 @@ mod tests {
         )
         .unwrap();
         let baseline = uniform_baseline(vocab);
-        assert!((loss - baseline).abs() < 0.5, "{loss} vs {baseline}");
+        assert!(loss > baseline, "{loss} must not beat {baseline}");
+        assert!(
+            loss < baseline + 2.0,
+            "{loss} is implausibly far above {baseline}"
+        );
     }
 
     #[test]

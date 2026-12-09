@@ -2,7 +2,7 @@
 
 **Date:** 2026-09-15
 **Crate:** `crates/model` (`pllm-model`) — candle-core, candle-nn
-**Status:** done — `cargo test -p pllm-model` 9 passed, clippy clean
+**Status:** done — `cargo test -p pllm-model` 10 passed, clippy clean
 
 ## What was built
 
@@ -115,10 +115,32 @@ step for 80,000× the parameters. That is the whole argument for tensors.
 
 `data.rs`: targets are inputs shifted by one, split is positional, baselines
 are ordered (and equal on a flat corpus).
-`bigram.rs`: forward shape `[B, T, V]`, untrained loss near `ln(V)`, training
-beats both baselines on a learnable cycle, generate returns prompt + n tokens
-in range, same seed generates the same text.
+`bigram.rs`: forward shape `[B, T, V]`, a zeroed model loses exactly `ln(V)`,
+an untrained model starts above `ln(V)`, training beats both baselines on a
+learnable cycle, generate returns prompt + n tokens in range, same seed
+generates the same text.
 `lib.rs`: clean strips leading ids only.
+
+### Splitting the baseline test
+
+The first version had one test: untrained loss within 0.5 of `ln(V)`. That
+asserted the right idea loosely and pinned nothing. It is now two:
+
+- **`a_uniform_model_loses_exactly_ln_v`** — `zeroed()` builds an all-zero
+  table, so every logit is equal and the prediction is exactly uniform. Its
+  cross-entropy is `ln(V)` by definition, checked to 1e-5. This pins the loss
+  arithmetic to a number derived on paper, with no RNG involved.
+- **`an_untrained_model_starts_above_the_uniform_baseline`** — random logits
+  unrelated to the targets are *worse* than uniform, never better. Per row,
+  `logsumexp(z) ≥ ln(V) + mean(z)` (Jensen), and the target logit is on
+  average the row mean, so the expected loss is above `ln(V)`. With candle's
+  `N(0, 1)` init the excess is about σ²/2 ≈ 0.5 nats, against row-to-row
+  noise of about 0.13 averaged over 64 rows — a wide enough margin that the
+  unseeded test is not flaky (8/8 runs green). The upper bound (`+2.0`) is
+  deliberately loose.
+
+The second is the same observation as step 0 in the training run above (7.51
+against 7.05), turned into an assertion.
 
 ## Open
 
