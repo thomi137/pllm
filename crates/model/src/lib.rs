@@ -6,6 +6,7 @@
 pub mod bigram;
 pub mod data;
 pub mod lm;
+pub mod transformer;
 
 pub use bigram::BigramModel;
 pub use data::{Dataset, Rng, Split};
