@@ -5,10 +5,10 @@
 //! make the *training loop* run end to end — data, loss, optimiser, sampling —
 //! against a model too dumb to hide a bug in it.
 
-use candle_core::{DType, Device, IndexOp, Result, Tensor};
-use candle_nn::{Embedding, Module, VarBuilder, embedding, ops::softmax_last_dim};
+use candle_core::{DType, Device, Result, Tensor};
+use candle_nn::{Embedding, Module, VarBuilder, embedding};
 
-use crate::data::Rng;
+use crate::lm::LanguageModel;
 
 pub struct BigramModel {
     /// Row `i` *is* the logit vector for "what follows token i" — [V, V].
@@ -27,94 +27,25 @@ impl BigramModel {
             vocab_size,
         })
     }
+}
 
+impl LanguageModel for BigramModel {
     /// `idx` is [B, T] token ids, out is [B, T, V] logits.
-    pub fn forward(&self, idx: &Tensor) -> Result<Tensor> {
+    ///
+    /// Each position is looked up on its own, so position `t` depends on
+    /// token `t` alone — causal by construction, no mask needed.
+    fn forward(&self, idx: &Tensor) -> Result<Tensor> {
         self.table.forward(idx)
     }
 
-    /// Mean cross-entropy over every position in the batch.
+    /// A bigram sees exactly one token back, so `generate` feeds it the last
+    /// token and nothing else.
     ///
-    /// candle's cross_entropy wants [N, C] against [N], so the batch and time
-    /// axes are flattened together: every one of the B*T positions is just
-    /// another independent prediction.
-    pub fn loss(&self, idx: &Tensor, targets: &Tensor) -> Result<Tensor> {
-        let (b, t) = idx.dims2()?;
-        let logits = self.forward(idx)?; // [B, T, V]
-
-        let logits = logits.reshape((b * t, self.vocab_size))?; // [B*T, V]
-        let targets = targets.reshape(b * t)?; // [B*T]
-        candle_nn::loss::cross_entropy(&logits, &targets)
+    /// Training still uses windows of any length T: each of the T positions
+    /// is an independent one-token prediction.
+    fn block_size(&self) -> usize {
+        1
     }
-
-    /// Continues `prompt` by `new_tokens` sampled tokens.
-    ///
-    /// `temperature` divides the logits before softmax: below 1 sharpens the
-    /// distribution towards the argmax, above 1 flattens it towards uniform.
-    pub fn generate(
-        &self,
-        prompt: &[u32],
-        new_tokens: usize,
-        temperature: f64,
-        rng: &mut Rng,
-        device: &Device,
-    ) -> Result<Vec<u32>> {
-        assert!(
-            !prompt.is_empty(),
-            "need at least one token to continue from"
-        );
-        let mut out = prompt.to_vec();
-
-        for _ in 0..new_tokens {
-            // A bigram sees exactly one token back, so the context is the last
-            // token and nothing else. [1, 1]
-            let last = *out.last().unwrap();
-            let idx = Tensor::from_vec(vec![last], (1, 1), device)?;
-
-            let logits = self.forward(&idx)?.i((0, 0))?; // [V]
-            let logits = (logits / temperature)?;
-            let probs: Vec<f32> = softmax_last_dim(&logits)?.to_vec1()?;
-
-            out.push(sample(&probs, rng));
-        }
-        Ok(out)
-    }
-}
-
-/// Draws one index from a probability vector: walk the cumulative sum until it
-/// passes a uniform draw.
-fn sample(probs: &[f32], rng: &mut Rng) -> u32 {
-    let threshold = rng.unit() as f32;
-    let mut cumulative = 0.0;
-    for (i, &p) in probs.iter().enumerate() {
-        cumulative += p;
-        if cumulative >= threshold {
-            return i as u32;
-        }
-    }
-    // Only reachable when rounding leaves the sum a hair below the draw.
-    (probs.len() - 1) as u32
-}
-
-/// Mean loss over `batches` freshly sampled batches, for reporting.
-///
-/// A single batch is too noisy to compare against a baseline: the number moves
-/// by more between two batches than a real improvement does.
-pub fn estimate_loss(
-    model: &BigramModel,
-    data: &crate::data::Dataset,
-    split: crate::data::Split,
-    batches: usize,
-    shape: crate::data::BatchShape,
-    rng: &mut Rng,
-    device: &Device,
-) -> Result<f64> {
-    let mut total = 0.0;
-    for _ in 0..batches {
-        let (x, y) = data.batch(split, shape, rng, device)?;
-        total += model.loss(&x, &y)?.to_scalar::<f32>()? as f64;
-    }
-    Ok(total / batches as f64)
 }
 
 /// A model whose table is all zeros, so every logit is equal and the predicted
@@ -142,7 +73,8 @@ pub fn new_on_cpu(vocab_size: usize) -> Result<(BigramModel, candle_nn::VarMap)>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{BatchShape, Dataset, Split, uniform_baseline};
+    use crate::data::{BatchShape, Dataset, Rng, Split, uniform_baseline};
+    use crate::lm::estimate_loss;
     use candle_nn::{AdamW, Optimizer, ParamsAdamW};
 
     #[test]

@@ -5,9 +5,11 @@
 
 pub mod bigram;
 pub mod data;
+pub mod lm;
 
 pub use bigram::BigramModel;
 pub use data::{Dataset, Rng, Split};
+pub use lm::{LanguageModel, estimate_loss};
 
 use candle_core::Result;
 use pllm_tokenizer::{Bpe, clean};

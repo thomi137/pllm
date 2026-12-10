@@ -5,9 +5,9 @@
 // Arguments: [steps=3000] [corpus] [merge table]
 use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW};
-use pllm_model::bigram::{estimate_loss, new_on_cpu};
+use pllm_model::bigram::new_on_cpu;
 use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
-use pllm_model::load_corpus;
+use pllm_model::{LanguageModel, estimate_loss, load_corpus};
 
 fn main() -> candle_core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
