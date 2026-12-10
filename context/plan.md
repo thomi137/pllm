@@ -8,10 +8,12 @@
 Milestones are sequential. Each is independently runnable and independently
 instructive. Do not start the next before the previous passes its tests.
 
-State on 2026-09-15: **M1, M2 and M3 done** — `cargo test` 30 passed across
-three crates. M1: 2.35 bytes/token on 11 MB of German news. M2: XOR converges,
-gradients verified numerically. M3: bigram val loss 4.58 against a unigram
-baseline of 6.20. Next up is M4.
+State on 2026-12-10: **M1, M2 and M3 done, plus the M3.5 consolidation**
+([history/m3-5-consolidation.md](history/m3-5-consolidation.md)). M1: 2.35
+bytes/token on 11 MB of German news. M2: XOR converges, gradients verified
+numerically. M3: bigram val loss 4.58 against a unigram baseline of 6.20.
+M3.5: one shared `clean()`, token-id serialisation merged, a `LanguageModel`
+trait shared by every model, and design.md written. Next up is M4, step 2.
 
 ---
 
@@ -101,10 +103,13 @@ Tests for it:
 - compression gets *worse* from the split — that is expected, and belongs in
   the notes as an observation, not something to optimise away
 
-### Open
+### Settled
 
-- Corpus: German or English (intent.md §9). Measure both before M3 fixes one.
-  File goes to `data/corpus.txt`.
+- Corpus: **German**, `data/deu_news_2025_100K-sentences.txt` (2026-09-15).
+  The English comparison moves to M6.
+- Token ids can be serialised (`ids_to_bytes`, `examples/encode_corpus.rs`),
+  but nothing loads them: encoding costs about 2 s against 424 s of training
+  ([history/m3-5-consolidation.md](history/m3-5-consolidation.md)).
 
 ---
 
@@ -137,10 +142,11 @@ The chain rule is trivial; the bookkeeping is the problem. Gradients
 loses a path. That bug is quiet — the loss still drops, only slower. Hence
 the numerical check: it is the only honest control.
 
-### Open
+### Settled
 
-- Does M2 stay in the repo as documentation after M3, or get deleted
-  (intent.md §9)?
+- M2 **stays** in the repo as the instructional reference for the chain rule
+  (2026-09-15, confirmed 2026-12-10). It is still a dead end; nothing depends
+  on it.
 
 ---
 
@@ -180,7 +186,10 @@ the lesson: the model sees one token back.
 
 ### Definition of done
 
-- [ ] Token embedding + positional encoding
+- [x] Shared `LanguageModel` trait so bigram and transformer run through the
+      same loss, estimate and sampler (`lm.rs`,
+      [history/m3-5-consolidation.md](history/m3-5-consolidation.md))
+- [ ] Token embedding + positional encoding (learned, design.md D2)
 - [ ] Single-head self-attention, causally masked
 - [ ] Multi-head by splitting `C` across `n_head`
 - [ ] MLP block (4× expansion), residuals, LayerNorm (pre-norm)
