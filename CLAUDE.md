@@ -23,6 +23,8 @@ Single user (the author, learning). No backwards-compatibility obligations, no e
 
 ## Operating rules
 
+- **Commits carry no Claude attribution** — no `Co-Authored-By`, no "Generated with" line. See [.claude/rules/commits.md](.claude/rules/commits.md).
+
 - **Explore and plan before writing code.** State the plan; wait for confirmation on anything touching more than one file.
 - **Deliver complete files**, not fragments or diffs-in-prose.
 - **Write the test before or alongside the implementation.** Untested numerical code is assumed wrong.
