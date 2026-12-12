@@ -9,7 +9,10 @@
 //! by side (`MultiHeadAttention`), sized by one `Config`.
 
 use candle_core::{Device, IndexOp, Result, Tensor};
-use candle_nn::{Linear, Module, VarBuilder, linear, linear_no_bias, ops::softmax_last_dim};
+use candle_nn::{
+    Init, LayerNorm, Linear, Module, VarBuilder, layer_norm, linear, linear_no_bias,
+    ops::softmax_last_dim,
+};
 
 /// The architecture: everything that fixes the *shape* of the weights.
 ///
@@ -235,7 +238,7 @@ impl MultiHeadAttention {
         }
         Ok(MultiHeadAttention {
             heads,
-            proj: linear(cfg.n_embd, cfg.n_embd, vb.pp("proj"))?,
+            proj: residual_proj(cfg.n_embd, cfg.n_embd, cfg.n_layer, vb.pp("proj"))?,
         })
     }
 
@@ -275,7 +278,7 @@ impl Mlp {
     pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
         Ok(Mlp {
             fc: linear(cfg.n_embd, 4 * cfg.n_embd, vb.pp("fc"))?,
-            proj: linear(4 * cfg.n_embd, cfg.n_embd, vb.pp("proj"))?,
+            proj: residual_proj(4 * cfg.n_embd, cfg.n_embd, cfg.n_layer, vb.pp("proj"))?,
         })
     }
 
@@ -291,6 +294,84 @@ impl Mlp {
 
         self.proj.forward(&h) // [B, T, C]
     }
+}
+
+/// One transformer block, pre-norm:
+///
+/// ```text
+/// x = x + attn(ln1(x))
+/// x = x + mlp(ln2(x))
+/// ```
+///
+/// The `x +` is the residual connection: each sublayer only *adds* to a
+/// running stream instead of replacing it. Through one block the derivative
+/// is I + ∂F/∂x, so the gradient always has a direct identity path back to
+/// the input, however many blocks are stacked.
+///
+/// Pre-norm vs post-norm. Post-norm, the original 2017 layout, is
+/// `x = LN(x + attn(x))`: the normalisation sits *on* the residual path, so
+/// the derivative is no longer I + ∂F/∂x, and deep stacks need
+/// learning-rate warmup just to converge. Pre-norm normalises only what
+/// goes *into* each sublayer and leaves the stream purely additive. GPT-2
+/// onwards does it this way.
+///
+/// The consequence: the stream itself is never normalised and grows with
+/// every block. The model therefore needs one final LayerNorm, `ln_f`, after
+/// the last block and before the output projection (step 5).
+pub struct Block {
+    /// Two separate LayerNorms, two separate sets of γ and β. Calling one
+    /// LayerNorm twice would share them between the attention and MLP
+    /// branches: it still trains, only worse, so nothing flags it.
+    ln1: LayerNorm,
+    attn: MultiHeadAttention,
+    ln2: LayerNorm,
+    mlp: Mlp,
+}
+
+impl Block {
+    pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
+        Ok(Block {
+            ln1: layer_norm(cfg.n_embd, 1e-5, vb.pp("ln1"))?,
+            attn: MultiHeadAttention::new(cfg, vb.pp("attn"))?,
+            ln2: layer_norm(cfg.n_embd, 1e-5, vb.pp("ln2"))?,
+            mlp: Mlp::new(cfg, vb.pp("mlp"))?,
+        })
+    }
+
+    /// `x` is [B, T, C], out is [B, T, C].
+    pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        // Communicate: positions read from each other.
+        let a = self.attn.forward(&self.ln1.forward(x)?)?; // [B, T, C]
+        let x = (x + a)?; // [B, T, C]
+
+        // Compute: each position processes what it read, on its own.
+        let m = self.mlp.forward(&self.ln2.forward(&x)?)?; // [B, T, C]
+        x + m // [B, T, C]
+    }
+}
+
+/// The output projection of a residual branch (`attn.proj`, `mlp.proj`),
+/// initialised smaller than a normal layer.
+///
+/// Every block adds two branches to the same stream, so at initialisation
+/// the stream's variance grows with each of the 2N additions. GPT-2
+/// counteracts this by scaling the init std of exactly these projections by
+/// 1/√(2N). Here: candle's default std for a linear layer, √(2 / fan_in),
+/// times 1/√(2N). Bias starts at 0.
+///
+/// Barely matters at N = 4; at N = 12 it does. Cheap to have from the start.
+fn residual_proj(in_dim: usize, out_dim: usize, n_layer: usize, vb: VarBuilder) -> Result<Linear> {
+    let std = (2.0 / in_dim as f64).sqrt() / (2.0 * n_layer as f64).sqrt();
+    let weight = vb.get_with_hints(
+        (out_dim, in_dim),
+        "weight",
+        Init::Randn {
+            mean: 0.0,
+            stdev: std,
+        },
+    )?;
+    let bias = vb.get_with_hints(out_dim, "bias", Init::Const(0.0))?;
+    Ok(Linear::new(weight, Some(bias)))
 }
 
 /// The additive causal mask, [T, T] in f32: 0 where `s <= t` (may attend),
@@ -610,5 +691,83 @@ mod tests {
                 "position {t} depends on its neighbours: {diff}"
             );
         }
+    }
+
+    // Block
+
+    fn block() -> (Block, VarMap) {
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        (Block::new(&small_cfg(), vb).unwrap(), varmap)
+    }
+
+    #[test]
+    fn block_keeps_the_channel_width() {
+        let (block, _vm) = block();
+        let x = random_input(2, 5); // [B, T, C]
+        assert_eq!(block.forward(&x).unwrap().dims(), &[2, 5, C]); // [B, T, C]
+    }
+
+    #[test]
+    fn block_is_still_causal() {
+        // LayerNorm normalises each position over its own C channels, never
+        // across positions, so it cannot leak either.
+        let (block, _vm) = block();
+        let x = random_input(1, 4);
+        let x2 = with_new_last_token(&x);
+
+        let out1 = block.forward(&x).unwrap(); // [1, 4, C]
+        let out2 = block.forward(&x2).unwrap(); // [1, 4, C]
+        let past = max_diff(
+            &out1.i((.., 0..3, ..)).unwrap(),
+            &out2.i((.., 0..3, ..)).unwrap(),
+        );
+        assert!(past < 1e-6, "positions 0..3 reacted to position 3: {past}");
+    }
+
+    #[test]
+    fn ln1_and_ln2_have_their_own_parameters() {
+        // attention 4*3 + 2, MLP 4, and 2 LayerNorms with γ and β each: 22.
+        // One LayerNorm used twice would give 20, and train anyway.
+        let (_block, varmap) = block();
+        assert_eq!(varmap.all_vars().len(), (4 * 3 + 2) + 4 + 2 * 2);
+    }
+
+    /// Sample standard deviation of all entries of a tensor.
+    fn std_of(t: &Tensor) -> f64 {
+        let v: Vec<f32> = t.flatten_all().unwrap().to_vec1().unwrap();
+        let n = v.len() as f64;
+        let mean = v.iter().map(|&x| x as f64).sum::<f64>() / n;
+        (v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n).sqrt()
+    }
+
+    #[test]
+    fn residual_projections_start_scaled_by_one_over_sqrt_2n() {
+        // N = 8, so the factor is 1/√16 = 1/4. Compared with a plain layer
+        // of the same shape, whose std is √(2 / fan_in).
+        let cfg = Config {
+            n_layer: 8,
+            ..small_cfg()
+        };
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        let block = Block::new(&cfg, vb).unwrap();
+
+        let cases = [
+            ("attn.proj", block.attn.proj.weight(), C),
+            ("mlp.proj", block.mlp.proj.weight(), 4 * C),
+        ];
+        for (name, w, fan_in) in cases {
+            let expected = (2.0 / fan_in as f64).sqrt() / 4.0;
+            let got = std_of(w);
+            // 256 or 1024 samples: the estimate is good to a few percent.
+            assert!(
+                (got / expected - 1.0).abs() < 0.2,
+                "{name}: std {got:.4}, expected {expected:.4}"
+            );
+        }
+        // And the biases start at exactly 0.
+        let bias = block.mlp.proj.bias().unwrap();
+        assert_eq!(std_of(bias), 0.0);
     }
 }
