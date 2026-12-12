@@ -15,7 +15,7 @@ use candle_nn::{
     linear_no_bias, ops::softmax_last_dim,
 };
 
-use crate::lm::LanguageModel;
+use crate::lm::{LanguageModel, Mode};
 
 /// The architecture: everything that fixes the *shape* of the weights.
 ///
@@ -39,12 +39,23 @@ pub struct Config {
     pub n_head: usize,
     /// Transformer blocks stacked on top of each other.
     pub n_layer: usize,
+    /// Dropout probability, applied in `Mode::Train` only: to α after the
+    /// softmax, after each residual branch's output projection, and to the
+    /// embeddings. 0.0 turns it off entirely.
+    ///
+    /// Not a shape, but it belongs to the architecture: the same weights
+    /// trained with and without dropout are different models.
+    pub dropout: f32,
 }
 
 impl Config {
     /// A starting point sized for a laptop CPU: about 1.1M parameters at
     /// vocab 1156, close to the bigram's 1.3M, so M3 vs M4 compares
     /// architectures rather than sizes.
+    ///
+    /// Dropout 0.0: it fights overfitting, and whether there is any is not
+    /// known yet. Switching it on is a second experiment, once train and val
+    /// loss actually drift apart.
     pub fn small(vocab_size: usize) -> Self {
         Config {
             vocab_size,
@@ -52,6 +63,7 @@ impl Config {
             n_embd: 128,
             n_head: 4,
             n_layer: 4,
+            dropout: 0.0,
         }
     }
 
@@ -85,6 +97,10 @@ impl Config {
                 self.n_head
             );
         }
+        // p = 1 would drop everything and divide the rest by 1 - p = 0.
+        if !(0.0..1.0).contains(&self.dropout) {
+            candle_core::bail!("dropout {} must be in [0, 1)", self.dropout);
+        }
         Ok(())
     }
 }
@@ -114,18 +130,27 @@ pub struct Head {
     /// A plain tensor, not a `Var`: the optimiser never sees it and it is not
     /// part of a checkpoint. It is rebuilt from the config.
     mask: Tensor, // [block_size, block_size], f32
+    /// Dropout on α in `Mode::Train`.
+    dropout: f32,
 }
 
 impl Head {
     /// Three bias-free projections `C -> H`, as in GPT-2, plus the causal
     /// mask for contexts up to `block_size` tokens.
-    pub fn new(n_embd: usize, head_size: usize, block_size: usize, vb: VarBuilder) -> Result<Self> {
+    pub fn new(
+        n_embd: usize,
+        head_size: usize,
+        block_size: usize,
+        dropout: f32,
+        vb: VarBuilder,
+    ) -> Result<Self> {
         Ok(Head {
             key: linear_no_bias(n_embd, head_size, vb.pp("key"))?,
             query: linear_no_bias(n_embd, head_size, vb.pp("query"))?,
             value: linear_no_bias(n_embd, head_size, vb.pp("value"))?,
             head_size,
             mask: causal_mask(block_size, vb.device())?,
+            dropout,
         })
     }
 
@@ -198,8 +223,14 @@ impl Head {
 
     /// `x` is [B, T, C], out is [B, T, H]: for every position `t`, a weighted
     /// average of the values at positions `s <= t`.
-    pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
+    pub fn forward(&self, x: &Tensor, mode: Mode) -> Result<Tensor> {
         let alpha = self.weights(x)?; // [B, T, T]
+
+        // In training, randomly cut some of the attention links: position t
+        // occasionally cannot read position s, so it cannot come to rely on
+        // any single one. Rows then no longer sum to exactly 1; dropout
+        // scales the survivors by 1/(1-p) so they do on average.
+        let alpha = dropout(&alpha, self.dropout, mode)?; // [B, T, T]
         let v = self.value.forward(x)?; // [B, T, H]
 
         // [B, T, T] @ [B, T, H] -> [B, T, H]. Row t of the output is
@@ -221,6 +252,8 @@ pub struct MultiHeadAttention {
     /// C -> C. Concatenation only stacks the heads' results next to each
     /// other; this is where they are combined. GPT-2 calls it `c_proj`.
     proj: Linear,
+    /// Dropout on the output, before it is added to the residual stream.
+    dropout: f32,
 }
 
 impl MultiHeadAttention {
@@ -235,6 +268,7 @@ impl MultiHeadAttention {
                 cfg.n_embd,
                 cfg.head_size(),
                 cfg.block_size,
+                cfg.dropout,
                 vb.pp(format!("head{i}")),
             )?;
             heads.push(head);
@@ -242,20 +276,22 @@ impl MultiHeadAttention {
         Ok(MultiHeadAttention {
             heads,
             proj: residual_proj(cfg.n_embd, cfg.n_embd, cfg.n_layer, vb.pp("proj"))?,
+            dropout: cfg.dropout,
         })
     }
 
     /// `x` is [B, T, C], out is [B, T, C].
-    pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
+    pub fn forward(&self, x: &Tensor, mode: Mode) -> Result<Tensor> {
         // One loop over the heads rather than one batched reshape: slower,
         // but every head is visibly the `Head` above, unchanged.
         let mut outs = Vec::with_capacity(self.heads.len());
         for head in &self.heads {
-            outs.push(head.forward(x)?); // [B, T, H]
+            outs.push(head.forward(x, mode)?); // [B, T, H]
         }
         // n_head pieces of H channels, side by side: n_head * H = C.
         let cat = Tensor::cat(&outs, 2)?; // [B, T, C]
-        self.proj.forward(&cat) // [B, T, C]
+        let out = self.proj.forward(&cat)?; // [B, T, C]
+        dropout(&out, self.dropout, mode) // [B, T, C]
     }
 }
 
@@ -275,6 +311,8 @@ pub struct Mlp {
     fc: Linear,
     /// 4C -> C, back to the width the residual stream carries. GPT-2: `c_proj`.
     proj: Linear,
+    /// Dropout on the output, before it is added to the residual stream.
+    dropout: f32,
 }
 
 impl Mlp {
@@ -282,11 +320,12 @@ impl Mlp {
         Ok(Mlp {
             fc: linear(cfg.n_embd, 4 * cfg.n_embd, vb.pp("fc"))?,
             proj: residual_proj(4 * cfg.n_embd, cfg.n_embd, cfg.n_layer, vb.pp("proj"))?,
+            dropout: cfg.dropout,
         })
     }
 
     /// `x` is [B, T, C], out is [B, T, C].
-    pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
+    pub fn forward(&self, x: &Tensor, mode: Mode) -> Result<Tensor> {
         let h = self.fc.forward(x)?; // [B, T, 4C]
 
         // GELU, x·Φ(x): close to ReLU for large |x|, but smooth around 0 and
@@ -295,7 +334,8 @@ impl Mlp {
         // is the one GPT-2 used.
         let h = h.gelu()?; // [B, T, 4C]
 
-        self.proj.forward(&h) // [B, T, C]
+        let out = self.proj.forward(&h)?; // [B, T, C]
+        dropout(&out, self.dropout, mode) // [B, T, C]
     }
 }
 
@@ -342,13 +382,13 @@ impl Block {
     }
 
     /// `x` is [B, T, C], out is [B, T, C].
-    pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
+    pub fn forward(&self, x: &Tensor, mode: Mode) -> Result<Tensor> {
         // Communicate: positions read from each other.
-        let a = self.attn.forward(&self.ln1.forward(x)?)?; // [B, T, C]
+        let a = self.attn.forward(&self.ln1.forward(x)?, mode)?; // [B, T, C]
         let x = (x + a)?; // [B, T, C]
 
         // Compute: each position processes what it read, on its own.
-        let m = self.mlp.forward(&self.ln2.forward(&x)?)?; // [B, T, C]
+        let m = self.mlp.forward(&self.ln2.forward(&x)?, mode)?; // [B, T, C]
         x + m // [B, T, C]
     }
 }
@@ -421,7 +461,7 @@ impl Gpt {
 
 impl LanguageModel for Gpt {
     /// `idx` is [B, T] token ids, out is [B, T, V] logits.
-    fn forward(&self, idx: &Tensor) -> Result<Tensor> {
+    fn forward(&self, idx: &Tensor, mode: Mode) -> Result<Tensor> {
         let (_b, t) = idx.dims2()?;
         if t > self.cfg.block_size {
             candle_core::bail!(
@@ -435,10 +475,13 @@ impl LanguageModel for Gpt {
         let pos = self.pos_emb.forward(&positions)?; // [T, C]
 
         // Same position vectors for every sequence in the batch.
-        let mut x = tok.broadcast_add(&pos)?; // [B, T, C]
+        let x = tok.broadcast_add(&pos)?; // [B, T, C]
+
+        // x⁽⁰⁾, the start of the residual stream.
+        let mut x = dropout(&x, self.cfg.dropout, mode)?; // [B, T, C]
 
         for block in &self.blocks {
-            x = block.forward(&x)?; // [B, T, C]
+            x = block.forward(&x, mode)?; // [B, T, C]
         }
 
         let x = self.ln_f.forward(&x)?; // [B, T, C]
@@ -472,6 +515,18 @@ fn residual_proj(in_dim: usize, out_dim: usize, n_layer: usize, vb: VarBuilder) 
     )?;
     let bias = vb.get_with_hints(out_dim, "bias", Init::Const(0.0))?;
     Ok(Linear::new(weight, Some(bias)))
+}
+
+/// Dropout, explicitly: in `Mode::Train` each entry is zeroed with
+/// probability `p` and the survivors are scaled by 1/(1-p), so the expected
+/// value is unchanged. In `Mode::Eval`, or with `p = 0`, `x` passes through
+/// untouched: no random mask is drawn at all, so a run with dropout 0.0 is
+/// the same computation as a model without dropout.
+fn dropout(x: &Tensor, p: f32, mode: Mode) -> Result<Tensor> {
+    match mode {
+        Mode::Train if p > 0.0 => candle_nn::ops::dropout(x, p),
+        _ => Ok(x.clone()),
+    }
 }
 
 /// The additive causal mask, [T, T] in f32: 0 where `s <= t` (may attend),
@@ -518,7 +573,7 @@ mod tests {
     fn head() -> (Head, VarMap) {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        (Head::new(C, H, BLOCK, vb).unwrap(), varmap)
+        (Head::new(C, H, BLOCK, 0.0, vb).unwrap(), varmap)
     }
 
     #[test]
@@ -577,7 +632,7 @@ mod tests {
 
         assert_eq!(head.scores(&x).unwrap().dims(), &[2, 5, 5]); // [B, T, T]
         assert_eq!(head.weights(&x).unwrap().dims(), &[2, 5, 5]); // [B, T, T]
-        assert_eq!(head.forward(&x).unwrap().dims(), &[2, 5, H]); // [B, T, H]
+        assert_eq!(head.forward(&x, Mode::Eval).unwrap().dims(), &[2, 5, H]); // [B, T, H]
     }
 
     #[test]
@@ -640,8 +695,8 @@ mod tests {
         let x = random_input(1, 4); // [1, 4, C]
         let x2 = with_new_last_token(&x); // [1, 4, C]
 
-        let out1 = head.forward(&x).unwrap(); // [1, 4, H]
-        let out2 = head.forward(&x2).unwrap(); // [1, 4, H]
+        let out1 = head.forward(&x, Mode::Eval).unwrap(); // [1, 4, H]
+        let out2 = head.forward(&x2, Mode::Eval).unwrap(); // [1, 4, H]
 
         let past = max_diff(
             &out1.i((.., 0..3, ..)).unwrap(),
@@ -688,6 +743,7 @@ mod tests {
             n_embd: C,
             n_head: 4,
             n_layer: 1,
+            dropout: 0.0,
         }
     }
 
@@ -722,7 +778,7 @@ mod tests {
     fn multi_head_keeps_the_channel_width() {
         let (mha, _vm) = mha();
         let x = random_input(2, 5); // [B, T, C]
-        assert_eq!(mha.forward(&x).unwrap().dims(), &[2, 5, C]); // [B, T, C]
+        assert_eq!(mha.forward(&x, Mode::Eval).unwrap().dims(), &[2, 5, C]); // [B, T, C]
     }
 
     #[test]
@@ -742,8 +798,8 @@ mod tests {
         let x = random_input(1, 4);
         let x2 = with_new_last_token(&x);
 
-        let out1 = mha.forward(&x).unwrap(); // [1, 4, C]
-        let out2 = mha.forward(&x2).unwrap(); // [1, 4, C]
+        let out1 = mha.forward(&x, Mode::Eval).unwrap(); // [1, 4, C]
+        let out2 = mha.forward(&x2, Mode::Eval).unwrap(); // [1, 4, C]
         let past = max_diff(
             &out1.i((.., 0..3, ..)).unwrap(),
             &out2.i((.., 0..3, ..)).unwrap(),
@@ -763,7 +819,7 @@ mod tests {
     fn mlp_keeps_the_channel_width() {
         let (mlp, _vm) = mlp();
         let x = random_input(2, 5); // [B, T, C]
-        assert_eq!(mlp.forward(&x).unwrap().dims(), &[2, 5, C]); // [B, T, C]
+        assert_eq!(mlp.forward(&x, Mode::Eval).unwrap().dims(), &[2, 5, C]); // [B, T, C]
     }
 
     #[test]
@@ -781,10 +837,12 @@ mod tests {
         // another position, the two would differ.
         let (mlp, _vm) = mlp();
         let x = random_input(1, 4); // [1, 4, C]
-        let together = mlp.forward(&x).unwrap(); // [1, 4, C]
+        let together = mlp.forward(&x, Mode::Eval).unwrap(); // [1, 4, C]
 
         for t in 0..4 {
-            let alone = mlp.forward(&x.i((.., t..t + 1, ..)).unwrap()).unwrap(); // [1, 1, C]
+            let alone = mlp
+                .forward(&x.i((.., t..t + 1, ..)).unwrap(), Mode::Eval)
+                .unwrap(); // [1, 1, C]
             let diff = max_diff(&together.i((.., t..t + 1, ..)).unwrap(), &alone);
             assert!(
                 diff < 1e-6,
@@ -805,7 +863,7 @@ mod tests {
     fn block_keeps_the_channel_width() {
         let (block, _vm) = block();
         let x = random_input(2, 5); // [B, T, C]
-        assert_eq!(block.forward(&x).unwrap().dims(), &[2, 5, C]); // [B, T, C]
+        assert_eq!(block.forward(&x, Mode::Eval).unwrap().dims(), &[2, 5, C]); // [B, T, C]
     }
 
     #[test]
@@ -816,8 +874,8 @@ mod tests {
         let x = random_input(1, 4);
         let x2 = with_new_last_token(&x);
 
-        let out1 = block.forward(&x).unwrap(); // [1, 4, C]
-        let out2 = block.forward(&x2).unwrap(); // [1, 4, C]
+        let out1 = block.forward(&x, Mode::Eval).unwrap(); // [1, 4, C]
+        let out2 = block.forward(&x2, Mode::Eval).unwrap(); // [1, 4, C]
         let past = max_diff(
             &out1.i((.., 0..3, ..)).unwrap(),
             &out2.i((.., 0..3, ..)).unwrap(),
@@ -892,7 +950,10 @@ mod tests {
         let cfg = small_cfg();
         let (gpt, _vm) = gpt(&cfg);
         let idx = Tensor::from_vec(vec![1u32, 2, 3, 4, 5, 6, 7, 8], (2, 4), &Device::Cpu).unwrap(); // [B, T]
-        assert_eq!(gpt.forward(&idx).unwrap().dims(), &[2, 4, cfg.vocab_size]); // [B, T, V]
+        assert_eq!(
+            gpt.forward(&idx, Mode::Eval).unwrap().dims(),
+            &[2, 4, cfg.vocab_size]
+        ); // [B, T, V]
     }
 
     #[test]
@@ -900,8 +961,8 @@ mod tests {
         // The same test as for every layer, now through embeddings, all
         // blocks, ln_f and w_out: change the last token, earlier logits stay.
         let (gpt, _vm) = gpt(&small_cfg());
-        let a = gpt.forward(&ids(&[1, 2, 3, 4])).unwrap(); // [1, 4, V]
-        let b = gpt.forward(&ids(&[1, 2, 3, 9])).unwrap(); // [1, 4, V]
+        let a = gpt.forward(&ids(&[1, 2, 3, 4]), Mode::Eval).unwrap(); // [1, 4, V]
+        let b = gpt.forward(&ids(&[1, 2, 3, 9]), Mode::Eval).unwrap(); // [1, 4, V]
 
         let past = max_diff(&a.i((.., 0..3, ..)).unwrap(), &b.i((.., 0..3, ..)).unwrap());
         let last = max_diff(&a.i((.., 3, ..)).unwrap(), &b.i((.., 3, ..)).unwrap());
@@ -913,7 +974,7 @@ mod tests {
     fn gpt_rejects_a_context_longer_than_block_size() {
         let (gpt, _vm) = gpt(&small_cfg());
         let too_long: Vec<u32> = vec![1; BLOCK + 1];
-        assert!(gpt.forward(&ids(&too_long)).is_err());
+        assert!(gpt.forward(&ids(&too_long), Mode::Eval).is_err());
     }
 
     #[test]
@@ -1012,7 +1073,7 @@ mod tests {
             let (x, y) = data
                 .batch(Split::Train, shape, &mut rng, &Device::Cpu)
                 .unwrap();
-            let loss = gpt.loss(&x, &y).unwrap();
+            let loss = gpt.loss(&x, &y, Mode::Train).unwrap();
             opt.backward_step(&loss).unwrap();
         }
 
@@ -1023,5 +1084,117 @@ mod tests {
             val < 0.25,
             "val {val:.3}: should head for 0.058, well below the bigram floor {bigram_floor:.3}"
         );
+    }
+
+    // Dropout
+
+    #[test]
+    fn config_rejects_dropout_outside_zero_to_one() {
+        for p in [-0.1, 1.0, 1.5] {
+            let cfg = Config {
+                dropout: p,
+                ..small_cfg()
+            };
+            assert!(cfg.validate().is_err(), "dropout {p} accepted");
+        }
+        let cfg = Config {
+            dropout: 0.5,
+            ..small_cfg()
+        };
+        assert!(cfg.validate().is_ok());
+    }
+
+    /// Two models over the *same* VarMap: identical weights, one without
+    /// dropout and one with p = 0.5. Any difference between them can only
+    /// come from dropout.
+    fn twins() -> (Gpt, Gpt, VarMap) {
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        let plain = Gpt::new(&small_cfg(), vb.clone()).unwrap();
+        let dropped = Gpt::new(
+            &Config {
+                dropout: 0.5,
+                ..small_cfg()
+            },
+            vb,
+        )
+        .unwrap();
+        (plain, dropped, varmap)
+    }
+
+    #[test]
+    fn eval_mode_switches_dropout_off_completely() {
+        // Same input, twice, in Eval: identical, and identical to the same
+        // weights without dropout. Exactly, not approximately: in Eval no
+        // mask is drawn at all.
+        let (plain, dropped, _vm) = twins();
+        let x = ids(&[1, 2, 3, 4]);
+
+        let a = dropped.forward(&x, Mode::Eval).unwrap();
+        let b = dropped.forward(&x, Mode::Eval).unwrap();
+        let reference = plain.forward(&x, Mode::Eval).unwrap();
+        assert_eq!(max_diff(&a, &b), 0.0, "Eval is not deterministic");
+        assert_eq!(max_diff(&a, &reference), 0.0, "dropout leaks into Eval");
+    }
+
+    #[test]
+    fn train_mode_applies_dropout() {
+        // The other half: without this, a model that ignored `mode`
+        // entirely would pass the test above.
+        let (_plain, dropped, _vm) = twins();
+        let x = ids(&[1, 2, 3, 4]);
+
+        let a = dropped.forward(&x, Mode::Train).unwrap();
+        let b = dropped.forward(&x, Mode::Train).unwrap();
+        assert!(
+            max_diff(&a, &b) > 1e-4,
+            "two Train passes drew the same mask"
+        );
+    }
+
+    #[test]
+    fn dropout_zero_is_a_no_op_even_in_training() {
+        // The reference run trains with p = 0. Its Train pass must be the
+        // same computation as Eval, or the comparison with the bigram would
+        // carry a second, hidden change.
+        let (plain, _dropped, _vm) = twins();
+        let x = ids(&[1, 2, 3, 4]);
+        let train = plain.forward(&x, Mode::Train).unwrap();
+        let eval = plain.forward(&x, Mode::Eval).unwrap();
+        assert_eq!(max_diff(&train, &eval), 0.0);
+    }
+
+    #[test]
+    fn reported_loss_and_sampling_ignore_dropout() {
+        // The failure that matters: estimate_loss or generate running with
+        // dropout on. Val loss would be systematically too high and the
+        // comparison with the bigram's 4.58 worthless. Same weights, same
+        // batches, same seed: the numbers must be identical with p = 0 and
+        // p = 0.5.
+        let (plain, dropped, _vm) = twins();
+        let data = Dataset::new((0..2000u32).map(|i| (i * 7) % 10).collect(), 10, 0.1);
+        let shape = BatchShape {
+            batch: 8,
+            block: BLOCK,
+        };
+        let loss = |m: &Gpt| {
+            estimate_loss(
+                m,
+                &data,
+                Split::Val,
+                3,
+                shape,
+                &mut Rng::new(5),
+                &Device::Cpu,
+            )
+            .unwrap()
+        };
+        assert_eq!(loss(&plain), loss(&dropped), "estimate_loss runs in Train");
+
+        let sample = |m: &Gpt| {
+            m.generate(&[1], 20, 1.0, &mut Rng::new(9), &Device::Cpu)
+                .unwrap()
+        };
+        assert_eq!(sample(&plain), sample(&dropped), "generate runs in Train");
     }
 }

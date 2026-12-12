@@ -7,6 +7,7 @@ use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW};
 use pllm_model::bigram::new_on_cpu;
 use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
+use pllm_model::lm::Mode;
 use pllm_model::{LanguageModel, estimate_loss, load_corpus};
 
 fn main() -> candle_core::Result<()> {
@@ -52,7 +53,7 @@ fn main() -> candle_core::Result<()> {
     let t0 = std::time::Instant::now();
     for step in 0..=steps {
         let (x, y) = data.batch(Split::Train, shape, &mut rng, &device)?;
-        let loss = model.loss(&x, &y)?;
+        let loss = model.loss(&x, &y, Mode::Train)?;
         opt.backward_step(&loss)?;
 
         if step % 500 == 0 {
