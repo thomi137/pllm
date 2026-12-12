@@ -100,13 +100,14 @@ pub struct Head {
     query: Linear,
     value: Linear,
     head_size: usize,
-    /// Lower-triangular, built once: the *upper bound* on T, `block_size`,
-    /// is fixed by the model config. Inputs may be shorter (`generate` feeds
-    /// 1, 2, 3, ... tokens), so `weights` slices it to [T, T].
+    /// Additive causal mask, built once: 0 where `s <= t`, -inf where
+    /// `s > t`. The *upper bound* on T, `block_size`, is fixed by the model
+    /// config. Inputs may be shorter (`generate` feeds 1, 2, 3, ... tokens),
+    /// so `weights` slices it to [T, T].
     ///
     /// A plain tensor, not a `Var`: the optimiser never sees it and it is not
     /// part of a checkpoint. It is rebuilt from the config.
-    mask: Tensor, // [block_size, block_size]
+    mask: Tensor, // [block_size, block_size], f32
 }
 
 impl Head {
@@ -163,7 +164,7 @@ impl Head {
     /// learned position table will not have a row for it either.
     pub fn weights(&self, x: &Tensor) -> Result<Tensor> {
         let scores = self.scores(x)?; // [B, T, T]
-        let (b, t, _) = scores.dims3()?;
+        let t = scores.dim(1)?;
         if t > self.block_size() {
             candle_core::bail!(
                 "context of {t} tokens exceeds block_size {}",
@@ -176,14 +177,12 @@ impl Head {
         // it from the sum. Zeroing weights *after* the softmax would leave a
         // future score in the denominator, and the future would still leak
         // into the weights on the past.
-        // The top-left [T, T] corner of the stored mask is exactly the mask
-        // for length T: row t still allows s = 0..=t.
-        let allowed = self
-            .mask
-            .i((..t, ..t))? // [T, T]
-            .broadcast_as((b, t, t))?; // [B, T, T]
-        let minus_inf = Tensor::full(f32::NEG_INFINITY, (b, t, t), scores.device())?; // [B, T, T]
-        let masked = allowed.where_cond(&scores, &minus_inf)?; // [B, T, T]
+        //
+        // Additive: score + 0 = score, score + (-inf) = -inf. The top-left
+        // [T, T] corner of the stored mask is exactly the mask for length T,
+        // and broadcast_add stretches it over the batch.
+        let mask = self.mask.i((..t, ..t))?; // [T, T]
+        let masked = scores.broadcast_add(&mask)?; // [B, T, T]
 
         // Softmax over s: for each query t, the weights over s <= t are
         // positive and sum to 1. Row t = 0 always has a single allowed entry,
@@ -254,16 +253,20 @@ impl MultiHeadAttention {
     }
 }
 
-/// Which `[t, s]` pairs may attend: 1 where `s <= t`, 0 where `s > t`.
-/// Lower-triangular, [T, T].
+/// The additive causal mask, [T, T] in f32: 0 where `s <= t` (may attend),
+/// -inf where `s > t` (the future). Added to the scores, it leaves the past
+/// untouched and pushes the future to -inf.
 ///
 /// ```text
-/// T = 4     s=0 s=1 s=2 s=3
-///   t=0      1   0   0   0
-///   t=1      1   1   0   0
-///   t=2      1   1   1   0
-///   t=3      1   1   1   1
+/// T = 4     s=0  s=1  s=2  s=3
+///   t=0      0   -∞   -∞   -∞
+///   t=1      0    0   -∞   -∞
+///   t=2      0    0    0   -∞
+///   t=3      0    0    0    0
 /// ```
+///
+/// The diagonal is always 0, so no row is ever *all* -inf. That matters: a
+/// softmax over a row of only -inf is 0/0 = NaN.
 ///
 /// The mask is the whole of causality. Nothing else in the model knows which
 /// direction time runs in.
@@ -271,7 +274,11 @@ fn causal_mask(t: usize, device: &Device) -> Result<Tensor> {
     let mut mask = Vec::with_capacity(t * t);
     for row in 0..t {
         for col in 0..t {
-            mask.push(u8::from(col <= row));
+            mask.push(if col <= row {
+                0.0f32
+            } else {
+                f32::NEG_INFINITY
+            });
         }
     }
     Tensor::from_vec(mask, (t, t), device) // [T, T]
@@ -353,9 +360,17 @@ mod tests {
     }
 
     #[test]
-    fn causal_mask_is_lower_triangular() {
-        let mask: Vec<Vec<u8>> = causal_mask(3, &Device::Cpu).unwrap().to_vec2().unwrap();
-        assert_eq!(mask, vec![vec![1, 0, 0], vec![1, 1, 0], vec![1, 1, 1]]);
+    fn causal_mask_is_zero_on_and_below_the_diagonal() {
+        let mask: Vec<Vec<f32>> = causal_mask(3, &Device::Cpu).unwrap().to_vec2().unwrap();
+        let inf = f32::NEG_INFINITY;
+        assert_eq!(
+            mask,
+            vec![
+                vec![0.0, inf, inf],
+                vec![0.0, 0.0, inf],
+                vec![0.0, 0.0, 0.0]
+            ]
+        );
     }
 
     #[test]
