@@ -686,6 +686,25 @@ mod tests {
     }
 
     #[test]
+    fn row_t_reads_exactly_t_plus_one_positions() {
+        // Rules out a mask pointing the wrong way. An inverted or transposed
+        // mask still gives rows that sum to 1 and zeros somewhere, but row t
+        // would read T - t positions (itself and the *future*), not t + 1.
+        // The model would then be worse than a bigram with code that looks
+        // right.
+        let (head, _vm) = head();
+        let alpha = head.weights(&random_input(2, BLOCK)).unwrap(); // [2, T, T]
+        for b in 0..2 {
+            let rows: Vec<Vec<f32>> = alpha.i(b).unwrap().to_vec2().unwrap(); // [T, T]
+            for (t, row) in rows.iter().enumerate() {
+                let nonzero: Vec<usize> = (0..BLOCK).filter(|&s| row[s] != 0.0).collect();
+                let expected: Vec<usize> = (0..=t).collect();
+                assert_eq!(nonzero, expected, "row {t} reads the wrong positions");
+            }
+        }
+    }
+
+    #[test]
     fn masked_head_ignores_the_future() {
         // The test from step 2, turned into its opposite. Change only the
         // last position: the outputs at 0..T-1 must not move, and the output
