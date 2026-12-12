@@ -253,6 +253,46 @@ impl MultiHeadAttention {
     }
 }
 
+/// The feed-forward network: `C -> 4C -> C`, with a GELU in between.
+///
+/// The division of labour in a transformer block: attention is where
+/// positions *exchange* information, and this is where each position
+/// *processes* what it has gathered, on its own. The same weights are applied
+/// to every position independently; nothing here looks sideways.
+///
+/// Why widen to 4C: the hidden layer is where the non-linearity acts, and a
+/// wider one can carve the input space into more regions. 4x is GPT-2's
+/// ratio. Most of a transformer's parameters sit here, not in attention:
+/// 8C² per block here against 4C² for attention.
+pub struct Mlp {
+    /// C -> 4C. GPT-2 calls it `c_fc`.
+    fc: Linear,
+    /// 4C -> C, back to the width the residual stream carries. GPT-2: `c_proj`.
+    proj: Linear,
+}
+
+impl Mlp {
+    pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
+        Ok(Mlp {
+            fc: linear(cfg.n_embd, 4 * cfg.n_embd, vb.pp("fc"))?,
+            proj: linear(4 * cfg.n_embd, cfg.n_embd, vb.pp("proj"))?,
+        })
+    }
+
+    /// `x` is [B, T, C], out is [B, T, C].
+    pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let h = self.fc.forward(x)?; // [B, T, 4C]
+
+        // GELU, x·Φ(x): close to ReLU for large |x|, but smooth around 0 and
+        // slightly negative just below it, so small negative inputs still
+        // pass a gradient. candle's `gelu` is the tanh approximation, which
+        // is the one GPT-2 used.
+        let h = h.gelu()?; // [B, T, 4C]
+
+        self.proj.forward(&h) // [B, T, C]
+    }
+}
+
 /// The additive causal mask, [T, T] in f32: 0 where `s <= t` (may attend),
 /// -inf where `s > t` (the future). Added to the scores, it leaves the past
 /// untouched and pushes the future to -inf.
@@ -457,7 +497,7 @@ mod tests {
         );
     }
 
-    // --- Config -----------------------------------------------------------
+    // Config ----------------------------------------------------------
 
     /// C = 16 split over 4 heads of H = 4.
     fn small_cfg() -> Config {
@@ -489,7 +529,7 @@ mod tests {
         assert!(cfg.validate().is_err());
     }
 
-    // --- Multi-head attention ----------------------------------------------
+    //  Multi-head attention
 
     fn mha() -> (MultiHeadAttention, VarMap) {
         let varmap = VarMap::new();
@@ -528,5 +568,47 @@ mod tests {
             &out2.i((.., 0..3, ..)).unwrap(),
         );
         assert!(past < 1e-6, "positions 0..3 reacted to position 3: {past}");
+    }
+
+    // MLP
+
+    fn mlp() -> (Mlp, VarMap) {
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        (Mlp::new(&small_cfg(), vb).unwrap(), varmap)
+    }
+
+    #[test]
+    fn mlp_keeps_the_channel_width() {
+        let (mlp, _vm) = mlp();
+        let x = random_input(2, 5); // [B, T, C]
+        assert_eq!(mlp.forward(&x).unwrap().dims(), &[2, 5, C]); // [B, T, C]
+    }
+
+    #[test]
+    fn mlp_has_8c_squared_plus_5c_parameters() {
+        // fc: C*4C weights + 4C bias, proj: 4C*C weights + C bias.
+        let (_mlp, varmap) = mlp();
+        let params: usize = varmap.all_vars().iter().map(|v| v.elem_count()).sum();
+        assert_eq!(params, 8 * C * C + 5 * C);
+    }
+
+    #[test]
+    fn mlp_treats_every_position_on_its_own() {
+        // Running the whole sequence at once must give exactly what running
+        // each position alone gives. If any position's output depended on
+        // another position, the two would differ.
+        let (mlp, _vm) = mlp();
+        let x = random_input(1, 4); // [1, 4, C]
+        let together = mlp.forward(&x).unwrap(); // [1, 4, C]
+
+        for t in 0..4 {
+            let alone = mlp.forward(&x.i((.., t..t + 1, ..)).unwrap()).unwrap(); // [1, 1, C]
+            let diff = max_diff(&together.i((.., t..t + 1, ..)).unwrap(), &alone);
+            assert!(
+                diff < 1e-6,
+                "position {t} depends on its neighbours: {diff}"
+            );
+        }
     }
 }
