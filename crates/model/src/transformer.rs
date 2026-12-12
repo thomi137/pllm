@@ -5,12 +5,83 @@
 //! - `B` batch, `T` time (positions in the window), `C` channels (embedding
 //!   width), `H` head size, `V` vocabulary.
 //!
-//! Step 3: a single attention head **with** the causal mask. Position `t`
-//! reads only positions `s <= t`, so its output cannot depend on any token it
-//! is meant to predict.
+//! Built so far: a causal attention head (`Head`), and several of them side
+//! by side (`MultiHeadAttention`), sized by one `Config`.
 
 use candle_core::{Device, IndexOp, Result, Tensor};
-use candle_nn::{Linear, Module, VarBuilder, linear_no_bias, ops::softmax_last_dim};
+use candle_nn::{Linear, Module, VarBuilder, linear, linear_no_bias, ops::softmax_last_dim};
+
+/// The architecture: everything that fixes the *shape* of the weights.
+///
+/// Chosen once, at training time. A checkpoint is only loadable with the
+/// config it was trained with, so this is what gets saved next to the
+/// weights, and `generate` reads it from there rather than from flags.
+/// Training settings (learning rate, steps, batch) are a separate concern
+/// and do not belong here.
+///
+/// The CLI (M5) fills this from flags; it does not check it. Checking is
+/// [`Config::validate`]'s job, so the rules live next to the struct.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Config {
+    /// V: rows of the token embedding, columns of the output logits.
+    pub vocab_size: usize,
+    /// Longest context: rows of the position table, size of the mask.
+    pub block_size: usize,
+    /// C: width of every token's vector between blocks.
+    pub n_embd: usize,
+    /// Heads per attention layer. Each gets `n_embd / n_head` channels.
+    pub n_head: usize,
+    /// Transformer blocks stacked on top of each other.
+    pub n_layer: usize,
+}
+
+impl Config {
+    /// A starting point sized for a laptop CPU: about 1.1M parameters at
+    /// vocab 1156, close to the bigram's 1.3M, so M3 vs M4 compares
+    /// architectures rather than sizes.
+    pub fn small(vocab_size: usize) -> Self {
+        Config {
+            vocab_size,
+            block_size: 128,
+            n_embd: 128,
+            n_head: 4,
+            n_layer: 4,
+        }
+    }
+
+    /// H: channels per head.
+    pub fn head_size(&self) -> usize {
+        self.n_embd / self.n_head
+    }
+
+    /// Rejects configs that cannot be built.
+    ///
+    /// The one non-obvious rule: `n_embd` must split evenly across the heads,
+    /// because the heads' outputs are concatenated back to exactly `n_embd`
+    /// channels. 128 / 3 would leave two channels with nowhere to come from.
+    pub fn validate(&self) -> Result<()> {
+        let fields = [
+            ("vocab_size", self.vocab_size),
+            ("block_size", self.block_size),
+            ("n_embd", self.n_embd),
+            ("n_head", self.n_head),
+            ("n_layer", self.n_layer),
+        ];
+        for (name, value) in fields {
+            if value == 0 {
+                candle_core::bail!("{name} must be at least 1");
+            }
+        }
+        if self.n_embd % self.n_head != 0 {
+            candle_core::bail!(
+                "n_embd {} is not divisible by n_head {}",
+                self.n_embd,
+                self.n_head
+            );
+        }
+        Ok(())
+    }
+}
 
 /// One head of self-attention.
 ///
@@ -129,6 +200,57 @@ impl Head {
         // [B, T, T] @ [B, T, H] -> [B, T, H]. Row t of the output is
         // sum over s of α[t, s] * v[s], and α[t, s] = 0 for s > t.
         alpha.matmul(&v)
+    }
+}
+
+/// `n_head` heads side by side, each on its own `H = C / n_head` channels,
+/// their outputs concatenated back to `C` and mixed by one projection.
+///
+/// Why several small heads instead of one big one: a single head produces
+/// *one* attention pattern per position, one weighted average. Several heads
+/// can attend to different things at once (one to the previous token,
+/// another to the start of the word), at the same total width and
+/// roughly the same parameter count.
+pub struct MultiHeadAttention {
+    heads: Vec<Head>,
+    /// C -> C. Concatenation only stacks the heads' results next to each
+    /// other; this is where they are combined. GPT-2 calls it `c_proj`.
+    proj: Linear,
+}
+
+impl MultiHeadAttention {
+    pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
+        cfg.validate()?;
+        let mut heads = Vec::with_capacity(cfg.n_head);
+        for i in 0..cfg.n_head {
+            // Each head under its own name, so each gets its own weights.
+            // With one shared prefix they would silently be the same head
+            // n times over.
+            let head = Head::new(
+                cfg.n_embd,
+                cfg.head_size(),
+                cfg.block_size,
+                vb.pp(format!("head{i}")),
+            )?;
+            heads.push(head);
+        }
+        Ok(MultiHeadAttention {
+            heads,
+            proj: linear(cfg.n_embd, cfg.n_embd, vb.pp("proj"))?,
+        })
+    }
+
+    /// `x` is [B, T, C], out is [B, T, C].
+    pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        // One loop over the heads rather than one batched reshape: slower,
+        // but every head is visibly the `Head` above, unchanged.
+        let mut outs = Vec::with_capacity(self.heads.len());
+        for head in &self.heads {
+            outs.push(head.forward(x)?); // [B, T, H]
+        }
+        // n_head pieces of H channels, side by side: n_head * H = C.
+        let cat = Tensor::cat(&outs, 2)?; // [B, T, C]
+        self.proj.forward(&cat) // [B, T, C]
     }
 }
 
@@ -318,5 +440,78 @@ mod tests {
             diff > 1e-4,
             "position 0 did not react to position 3: {diff}"
         );
+    }
+
+    // --- Config -----------------------------------------------------------
+
+    /// C = 16 split over 4 heads of H = 4.
+    fn small_cfg() -> Config {
+        Config {
+            vocab_size: 10,
+            block_size: BLOCK,
+            n_embd: C,
+            n_head: 4,
+            n_layer: 1,
+        }
+    }
+
+    #[test]
+    fn config_rejects_channels_that_do_not_split_across_heads() {
+        let cfg = Config {
+            n_head: 3,
+            ..small_cfg()
+        };
+        assert!(cfg.validate().is_err(), "16 channels over 3 heads");
+        assert!(small_cfg().validate().is_ok());
+    }
+
+    #[test]
+    fn config_rejects_zero_sizes() {
+        let cfg = Config {
+            n_layer: 0,
+            ..small_cfg()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    // --- Multi-head attention ----------------------------------------------
+
+    fn mha() -> (MultiHeadAttention, VarMap) {
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        (MultiHeadAttention::new(&small_cfg(), vb).unwrap(), varmap)
+    }
+
+    #[test]
+    fn multi_head_keeps_the_channel_width() {
+        let (mha, _vm) = mha();
+        let x = random_input(2, 5); // [B, T, C]
+        assert_eq!(mha.forward(&x).unwrap().dims(), &[2, 5, C]); // [B, T, C]
+    }
+
+    #[test]
+    fn every_head_has_its_own_weights() {
+        // 4 heads x (key, query, value) + proj weight + proj bias = 14.
+        // If the heads shared a name prefix they would share their weights,
+        // the count would be 5, and multi-head would silently be one head.
+        let (_mha, varmap) = mha();
+        assert_eq!(varmap.all_vars().len(), 4 * 3 + 2);
+    }
+
+    #[test]
+    fn multi_head_is_still_causal() {
+        // Concatenation and projection work on each position separately, so
+        // they cannot reintroduce a leak. This checks that they do not.
+        let (mha, _vm) = mha();
+        let x = random_input(1, 4);
+        let x2 = with_new_last_token(&x);
+
+        let out1 = mha.forward(&x).unwrap(); // [1, 4, C]
+        let out2 = mha.forward(&x2).unwrap(); // [1, 4, C]
+        let past = max_diff(
+            &out1.i((.., 0..3, ..)).unwrap(),
+            &out2.i((.., 0..3, ..)).unwrap(),
+        );
+        assert!(past < 1e-6, "positions 0..3 reacted to position 3: {past}");
     }
 }
