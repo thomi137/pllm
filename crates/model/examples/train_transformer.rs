@@ -2,34 +2,42 @@
 //
 //   cargo run --release -p pllm-model --example train_transformer -- [steps]
 //
-// Arguments: [steps=3000] [corpus] [merge table]
+// Arguments: [steps=3000] [lr=1e-3] [emb_std=0.02] [eval_every=500]
+//            [corpus] [merge table]
 //
 // Built to be compared with train_bigram (val 4.58). Kept identical on
 // purpose: tokenizer, the 90/10 positional split, batch [32, 64], batch
 // seed 1234, and the loop structure, including where the loss estimates
 // draw from the same rng. If any of these differs, the two numbers are not
-// comparable.
+// comparable. eval_every changes that structure: anything but 500 is for
+// experiments, not for the comparison.
 //
 // What differs, unavoidably: the model, and the learning rate. 0.05 was
-// right for a lookup table; a transformer needs something like 1e-3.
+// right for a lookup table; a transformer needs much less. The first run
+// at 1e-3 was far too slow (val 5.55 after 3000 steps, history/m4).
+//
+// The weight init is not reproducible: candle cannot seed its CPU RNG.
 use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarBuilder, VarMap};
 use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
 use pllm_model::train::learning_rate;
 use pllm_model::{Config, Gpt, LanguageModel, Mode, estimate_loss, load_corpus};
 
-/// Peak learning rate.
-const LR: f64 = 1e-3;
 /// 0 = no warmup. Switch on only if the loss jumps in the first steps.
 const WARMUP_STEPS: usize = 0;
 
 fn main() -> candle_core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let steps: usize = args.get(1).map_or(3000, |s| s.parse().expect("steps"));
+    let lr: f64 = args.get(2).map_or(1e-3, |s| s.parse().expect("lr"));
+    let emb_std: f64 = args
+        .get(3)
+        .map_or(Gpt::EMBEDDING_STD, |s| s.parse().expect("emb_std"));
+    let eval_every: usize = args.get(4).map_or(500, |s| s.parse().expect("eval_every"));
     let corpus_path = args
-        .get(2)
+        .get(5)
         .map_or("data/deu_news_2025_100K-sentences.txt", |s| s.as_str());
-    let merges_path = args.get(3).map_or("out/bpe-de.txt", |s| s.as_str());
+    let merges_path = args.get(6).map_or("out/bpe-de.txt", |s| s.as_str());
 
     let device = Device::Cpu;
     let shape = BatchShape {
@@ -62,15 +70,16 @@ fn main() -> candle_core::Result<()> {
     };
     let varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, candle_core::DType::F32, &device);
-    let model = Gpt::new(&cfg, vb)?;
+    let model = Gpt::with_embedding_std(&cfg, emb_std, vb)?;
     let params: usize = varmap.all_vars().iter().map(|v| v.elem_count()).sum();
     println!("{cfg:?}");
+    println!("lr {lr}, embedding std {emb_std}, warmup {WARMUP_STEPS}");
     println!("parameters : {params}\n");
 
     let mut opt = AdamW::new(
         varmap.all_vars(),
         ParamsAdamW {
-            lr: learning_rate(0, LR, WARMUP_STEPS),
+            lr: learning_rate(0, lr, WARMUP_STEPS),
             ..Default::default()
         },
     )?;
@@ -82,13 +91,13 @@ fn main() -> candle_core::Result<()> {
     let t0 = std::time::Instant::now();
     for step in 0..=steps {
         let ts = std::time::Instant::now();
-        opt.set_learning_rate(learning_rate(step, LR, WARMUP_STEPS));
+        opt.set_learning_rate(learning_rate(step, lr, WARMUP_STEPS));
         let (x, y) = data.batch(Split::Train, shape, &mut rng, &device)?;
         let loss = model.loss(&x, &y, Mode::Train)?;
         opt.backward_step(&loss)?;
         train_time += ts.elapsed();
 
-        if step % 500 == 0 {
+        if step % eval_every == 0 {
             let train = estimate_loss(&model, &data, Split::Train, 20, shape, &mut rng, &device)?;
             let val = estimate_loss(&model, &data, Split::Val, 20, shape, &mut rng, &device)?;
             println!(

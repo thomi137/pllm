@@ -11,8 +11,8 @@
 
 use candle_core::{Device, IndexOp, Result, Tensor};
 use candle_nn::{
-    Embedding, Init, LayerNorm, Linear, Module, VarBuilder, embedding, layer_norm, linear,
-    linear_no_bias, ops::softmax_last_dim,
+    Embedding, Init, LayerNorm, Linear, Module, VarBuilder, layer_norm, linear, linear_no_bias,
+    ops::softmax_last_dim,
 };
 
 use crate::lm::{LanguageModel, Mode};
@@ -422,7 +422,17 @@ pub struct Gpt {
 }
 
 impl Gpt {
+    /// Embedding init used by [`Gpt::new`]: GPT-2's 0.02. Stays unless the
+    /// M4 sweep shows an effect larger than twice the run-to-run noise.
+    pub const EMBEDDING_STD: f64 = 0.02;
+
     pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
+        Self::with_embedding_std(cfg, Self::EMBEDDING_STD, vb)
+    }
+
+    /// As [`Gpt::new`], with the std of `tok_emb` and `pos_emb` chosen by
+    /// the caller. Exists for the init experiment.
+    pub fn with_embedding_std(cfg: &Config, embedding_std: f64, vb: VarBuilder) -> Result<Self> {
         cfg.validate()?;
         let mut blocks = Vec::with_capacity(cfg.n_layer);
         for i in 0..cfg.n_layer {
@@ -446,8 +456,18 @@ impl Gpt {
 
         Ok(Gpt {
             cfg: *cfg,
-            tok_emb: embedding(cfg.vocab_size, cfg.n_embd, vb.pp("tok_emb"))?,
-            pos_emb: embedding(cfg.block_size, cfg.n_embd, vb.pp("pos_emb"))?,
+            tok_emb: embedding_with_std(
+                cfg.vocab_size,
+                cfg.n_embd,
+                embedding_std,
+                vb.pp("tok_emb"),
+            )?,
+            pos_emb: embedding_with_std(
+                cfg.block_size,
+                cfg.n_embd,
+                embedding_std,
+                vb.pp("pos_emb"),
+            )?,
             blocks,
             ln_f: layer_norm(cfg.n_embd, 1e-5, vb.pp("ln_f"))?,
             w_out: Linear::new(w_out, None),
@@ -515,6 +535,28 @@ fn residual_proj(in_dim: usize, out_dim: usize, n_layer: usize, vb: VarBuilder) 
     )?;
     let bias = vb.get_with_hints(out_dim, "bias", Init::Const(0.0))?;
     Ok(Linear::new(weight, Some(bias)))
+}
+
+/// An embedding table `[rows, C]` initialised from N(0, std²).
+///
+/// Under test (M4 sweep): candle's `embedding` uses std 1, GPT-2 uses 0.02.
+/// The hypothesis is about the ratio σ/η. An Adam step is about η in size
+/// whatever the gradient's magnitude, so overwriting starting noise of
+/// amplitude σ takes on the order of σ/η steps: ~1000 at σ = 1, η = 1e-3.
+/// (LayerNorm's 1/σ gradient scaling does not matter here: Adam divides a
+/// uniform gradient scale back out.) Std 1 does memorise a single batch
+/// faster, since random vectors of amplitude 1 are already well separated,
+/// but that separation comes from noise, not data.
+fn embedding_with_std(rows: usize, n_embd: usize, std: f64, vb: VarBuilder) -> Result<Embedding> {
+    let weight = vb.get_with_hints(
+        (rows, n_embd),
+        "weight",
+        Init::Randn {
+            mean: 0.0,
+            stdev: std,
+        },
+    )?;
+    Ok(Embedding::new(weight, n_embd))
 }
 
 /// Dropout, explicitly: in `Mode::Train` each entry is zeroed with
