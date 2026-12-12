@@ -5,14 +5,17 @@
 //! - `B` batch, `T` time (positions in the window), `C` channels (embedding
 //!   width), `H` head size, `V` vocabulary.
 //!
-//! Built so far: a causal attention head (`Head`), and several of them side
-//! by side (`MultiHeadAttention`), sized by one `Config`.
+//! Bottom up: `Head` (one causal attention head) -> `MultiHeadAttention`
+//! -> `Mlp` -> `Block` (pre-norm, residual) -> `Gpt` (embeddings, N blocks,
+//! final norm, output projection). Everything is sized by one `Config`.
 
 use candle_core::{Device, IndexOp, Result, Tensor};
 use candle_nn::{
-    Init, LayerNorm, Linear, Module, VarBuilder, layer_norm, linear, linear_no_bias,
-    ops::softmax_last_dim,
+    Embedding, Init, LayerNorm, Linear, Module, VarBuilder, embedding, layer_norm, linear,
+    linear_no_bias, ops::softmax_last_dim,
 };
+
+use crate::lm::LanguageModel;
 
 /// The architecture: everything that fixes the *shape* of the weights.
 ///
@@ -347,6 +350,103 @@ impl Block {
         // Compute: each position processes what it read, on its own.
         let m = self.mlp.forward(&self.ln2.forward(&x)?)?; // [B, T, C]
         x + m // [B, T, C]
+    }
+}
+
+/// The whole decoder-only transformer:
+///
+/// ```text
+/// idx [B, T]
+///   -> tok_emb[idx] + pos_emb[0..T]     [B, T, C]
+///   -> Block x N                        [B, T, C]
+///   -> ln_f                             [B, T, C]
+///   -> w_out                            [B, T, V]  logits
+/// ```
+pub struct Gpt {
+    cfg: Config,
+    /// [V, C]: one learned vector per token. What a token *is*.
+    tok_emb: Embedding,
+    /// [block_size, C]: one learned vector per position. *Where* it is.
+    /// Attention itself is blind to order: permute the inputs and the
+    /// outputs permute with them. This table is the only thing that tells
+    /// position 3 from position 7 (design.md D2).
+    pos_emb: Embedding,
+    blocks: Vec<Block>,
+    /// The final norm. Pre-norm blocks never normalise the stream itself, so
+    /// after N blocks it has grown; this brings it back to unit scale before
+    /// the output projection. Easy to forget: it sits outside the block loop.
+    ln_f: LayerNorm,
+    /// [C] -> [V], no bias, as in GPT-2. GPT-2 also *ties* this weight to
+    /// `tok_emb`; not done here, to keep the two roles separate.
+    w_out: Linear,
+}
+
+impl Gpt {
+    pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
+        cfg.validate()?;
+        let mut blocks = Vec::with_capacity(cfg.n_layer);
+        for i in 0..cfg.n_layer {
+            blocks.push(Block::new(cfg, vb.pp(format!("block{i}")))?);
+        }
+
+        // w_out starts small (std 0.02, as GPT-2). ln_f hands it unit-variance
+        // vectors, so each logit is a sum of C terms with variance 0.02²:
+        // logits ~ N(0, C·0.0004), about 0.05 at C = 128. Nearly equal logits
+        // mean a nearly uniform prediction, and a step-0 loss of about
+        // ln(V). With candle's default init the logit variance would be ~2
+        // and the loss would start near ln(V) + 1.
+        let w_out = vb.get_with_hints(
+            (cfg.vocab_size, cfg.n_embd),
+            "w_out.weight",
+            Init::Randn {
+                mean: 0.0,
+                stdev: 0.02,
+            },
+        )?;
+
+        Ok(Gpt {
+            cfg: *cfg,
+            tok_emb: embedding(cfg.vocab_size, cfg.n_embd, vb.pp("tok_emb"))?,
+            pos_emb: embedding(cfg.block_size, cfg.n_embd, vb.pp("pos_emb"))?,
+            blocks,
+            ln_f: layer_norm(cfg.n_embd, 1e-5, vb.pp("ln_f"))?,
+            w_out: Linear::new(w_out, None),
+        })
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+}
+
+impl LanguageModel for Gpt {
+    /// `idx` is [B, T] token ids, out is [B, T, V] logits.
+    fn forward(&self, idx: &Tensor) -> Result<Tensor> {
+        let (_b, t) = idx.dims2()?;
+        if t > self.cfg.block_size {
+            candle_core::bail!(
+                "context of {t} tokens exceeds block_size {}",
+                self.cfg.block_size
+            );
+        }
+
+        let tok = self.tok_emb.forward(idx)?; // [B, T, C]
+        let positions = Tensor::arange(0u32, t as u32, idx.device())?; // [T]: 0, 1, ..., T-1
+        let pos = self.pos_emb.forward(&positions)?; // [T, C]
+
+        // Same position vectors for every sequence in the batch.
+        let mut x = tok.broadcast_add(&pos)?; // [B, T, C]
+
+        for block in &self.blocks {
+            x = block.forward(&x)?; // [B, T, C]
+        }
+
+        let x = self.ln_f.forward(&x)?; // [B, T, C]
+        self.w_out.forward(&x) // [B, T, V]
+    }
+
+    fn block_size(&self) -> usize {
+        self.cfg.block_size
     }
 }
 
@@ -769,5 +869,159 @@ mod tests {
         // And the biases start at exactly 0.
         let bias = block.mlp.proj.bias().unwrap();
         assert_eq!(std_of(bias), 0.0);
+    }
+
+    // Gpt
+
+    use crate::data::{BatchShape, Dataset, Rng, Split, uniform_baseline};
+    use crate::lm::estimate_loss;
+    use candle_nn::{AdamW, Optimizer, ParamsAdamW};
+
+    fn gpt(cfg: &Config) -> (Gpt, VarMap) {
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        (Gpt::new(cfg, vb).unwrap(), varmap)
+    }
+
+    fn ids(v: &[u32]) -> Tensor {
+        Tensor::from_vec(v.to_vec(), (1, v.len()), &Device::Cpu).unwrap() // [1, T]
+    }
+
+    #[test]
+    fn gpt_maps_ids_to_logits() {
+        let cfg = small_cfg();
+        let (gpt, _vm) = gpt(&cfg);
+        let idx = Tensor::from_vec(vec![1u32, 2, 3, 4, 5, 6, 7, 8], (2, 4), &Device::Cpu).unwrap(); // [B, T]
+        assert_eq!(gpt.forward(&idx).unwrap().dims(), &[2, 4, cfg.vocab_size]); // [B, T, V]
+    }
+
+    #[test]
+    fn gpt_is_causal_end_to_end() {
+        // The same test as for every layer, now through embeddings, all
+        // blocks, ln_f and w_out: change the last token, earlier logits stay.
+        let (gpt, _vm) = gpt(&small_cfg());
+        let a = gpt.forward(&ids(&[1, 2, 3, 4])).unwrap(); // [1, 4, V]
+        let b = gpt.forward(&ids(&[1, 2, 3, 9])).unwrap(); // [1, 4, V]
+
+        let past = max_diff(&a.i((.., 0..3, ..)).unwrap(), &b.i((.., 0..3, ..)).unwrap());
+        let last = max_diff(&a.i((.., 3, ..)).unwrap(), &b.i((.., 3, ..)).unwrap());
+        assert!(past < 1e-5, "logits 0..3 reacted to token 3: {past}");
+        assert!(last > 1e-6, "logits 3 did not react to token 3: {last}");
+    }
+
+    #[test]
+    fn gpt_rejects_a_context_longer_than_block_size() {
+        let (gpt, _vm) = gpt(&small_cfg());
+        let too_long: Vec<u32> = vec![1; BLOCK + 1];
+        assert!(gpt.forward(&ids(&too_long)).is_err());
+    }
+
+    #[test]
+    fn gpt_generates_past_block_size() {
+        // generate() crops the context to block_size, so the position table
+        // is never indexed past its end, however long the output gets.
+        let cfg = small_cfg();
+        let (gpt, _vm) = gpt(&cfg);
+        let out = gpt
+            .generate(&[1], 3 * BLOCK, 1.0, &mut Rng::new(1), &Device::Cpu)
+            .unwrap();
+        assert_eq!(out.len(), 1 + 3 * BLOCK);
+        assert!(out.iter().all(|&t| (t as usize) < cfg.vocab_size));
+    }
+
+    #[test]
+    fn untrained_gpt_starts_at_ln_v() {
+        // The step-0 check. w_out's small init makes the logits nearly equal,
+        // so the prediction is nearly uniform and the loss nearly ln(V). If
+        // this is clearly off, the init or ln_f is wrong, and that is far
+        // easier to find now than after training.
+        let vocab = 64;
+        let cfg = Config {
+            vocab_size: vocab,
+            n_layer: 2,
+            ..small_cfg()
+        };
+        let (gpt, _vm) = gpt(&cfg);
+        let data = Dataset::new(
+            (0..2000u32).map(|i| (i * 7) % vocab as u32).collect(),
+            vocab,
+            0.1,
+        );
+
+        let loss = estimate_loss(
+            &gpt,
+            &data,
+            Split::Train,
+            5,
+            BatchShape {
+                batch: 16,
+                block: BLOCK,
+            },
+            &mut Rng::new(7),
+            &Device::Cpu,
+        )
+        .unwrap();
+        let ln_v = uniform_baseline(vocab);
+        assert!(
+            (loss - ln_v).abs() < 0.1,
+            "step-0 loss {loss:.4}, ln V = {ln_v:.4}"
+        );
+    }
+
+    #[test]
+    fn gpt_learns_what_a_bigram_cannot() {
+        // The corpus repeats 0 1 0 2. After a 1 or a 2 the next token is
+        // certainly 0, but after a 0 it is 1 or 2, and only the token
+        // *before* the 0 says which. A bigram sees one token, so at every
+        // 0 it can do no better than a coin flip: half the positions cost
+        // ln 2, an average loss of at least 0.5·ln 2 = 0.347.
+        //
+        // The transformer sees the whole window. Its only unavoidable loss
+        // is a window that *starts* on a 0, which has no predecessor: at
+        // most 1/T of the positions, half the time, so 0.5·ln 2 / 6 = 0.058.
+        //
+        // How fast it gets there varies a lot between runs, because candle's
+        // init is not seeded. Measured over 600 steps at lr 0.03: 0.09 to
+        // 0.17 by step 400 and still falling. (At lr 0.01 one run in four
+        // was still at 0.20 after 1250 steps.) The bound 0.25 is clearly
+        // below the bigram floor, which is the claim, without demanding full
+        // convergence from a unit test.
+        let cfg = Config {
+            vocab_size: 3,
+            n_layer: 2,
+            ..small_cfg()
+        };
+        let tokens: Vec<u32> = (0..4000).map(|i| [0, 1, 0, 2][i % 4]).collect();
+        let data = Dataset::new(tokens, cfg.vocab_size, 0.1);
+        let shape = BatchShape {
+            batch: 16,
+            block: BLOCK,
+        };
+
+        let (gpt, varmap) = gpt(&cfg);
+        let mut opt = AdamW::new(
+            varmap.all_vars(),
+            ParamsAdamW {
+                lr: 0.03,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut rng = Rng::new(3);
+        for _ in 0..600 {
+            let (x, y) = data
+                .batch(Split::Train, shape, &mut rng, &Device::Cpu)
+                .unwrap();
+            let loss = gpt.loss(&x, &y).unwrap();
+            opt.backward_step(&loss).unwrap();
+        }
+
+        let val =
+            estimate_loss(&gpt, &data, Split::Val, 10, shape, &mut rng, &Device::Cpu).unwrap();
+        let bigram_floor = 0.5 * 2f64.ln();
+        assert!(
+            val < 0.25,
+            "val {val:.3}: should head for 0.058, well below the bigram floor {bigram_floor:.3}"
+        );
     }
 }
