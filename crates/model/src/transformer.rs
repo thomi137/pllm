@@ -5,26 +5,25 @@
 //! - `B` batch, `T` time (positions in the window), `C` channels (embedding
 //!   width), `H` head size, `V` vocabulary.
 //!
-//! Step 2: a single attention head, **without** the causal mask. It is not
-//! yet usable for language modelling — every position can see the future —
-//! and a test below says so out loud. Step 3 adds the mask and flips that
-//! test.
+//! Step 3: a single attention head **with** the causal mask. Position `t`
+//! reads only positions `s <= t`, so its output cannot depend on any token it
+//! is meant to predict.
 
-use candle_core::{Result, Tensor};
+use candle_core::{Device, Result, Tensor};
 use candle_nn::{Linear, Module, VarBuilder, linear_no_bias, ops::softmax_last_dim};
 
 /// One head of self-attention.
 ///
 /// Every position emits three vectors from its own embedding:
 ///
-/// - a **query** — "what am I looking for?"
-/// - a **key** — "what do I contain?"
-/// - a **value** — "what do I hand over if someone attends to me?"
+/// - a **query**: "what am I looking for?"
+/// - a **key**: "what do I contain?"
+/// - a **value**: "what do I hand over if someone attends to me?"
 ///
-/// The query of position `i` is scored against the key of every position
-/// `j`; the scores, softmaxed, are how much of `j`'s value flows into `i`'s
-/// output. That weighted sum is the only way information moves *between*
-/// positions anywhere in the transformer.
+/// The query of position `t` is scored against the key of every position
+/// `s`. The scores, masked and softmaxed, say how much of `s`'s value flows
+/// into `t`'s output. That weighted sum is the only way information moves
+/// *between* positions anywhere in the transformer.
 pub struct Head {
     key: Linear,
     query: Linear,
@@ -43,14 +42,21 @@ impl Head {
         })
     }
 
-    /// The attention pattern: row `i` is how position `i` distributes its
-    /// attention over all positions. `x` is [B, T, C], out is [B, T, T].
-    pub fn weights(&self, x: &Tensor) -> Result<Tensor> {
+    /// The raw attention scores, before mask and softmax. `x` is [B, T, C],
+    /// out is [B, T, T].
+    ///
+    /// `H` is the book's d_k, the width of the query and key vectors.
+    /// Indices follow the book: `t` is the querying position, `s` the one
+    /// being read, so entry `[t, s]` is how well query `t` matches key `s`.
+    ///
+    /// These are **unmasked**: row `t` still holds scores for every `s > t`.
+    /// [`Head::weights`] masks them before the softmax.
+    pub fn scores(&self, x: &Tensor) -> Result<Tensor> {
         let q = self.query.forward(x)?; // [B, T, H]
         let k = self.key.forward(x)?; // [B, T, H]
 
         // Every query against every key: [B, T, H] @ [B, H, T] -> [B, T, T].
-        // Entry (i, j) is the dot product of query i with key j.
+        // Entry [t, s] is the dot product of query t with key s.
         let kt = k.transpose(1, 2)?.contiguous()?; // [B, H, T]
         let scores = q.matmul(&kt)?; // [B, T, T]
 
@@ -59,29 +65,73 @@ impl Head {
         // H pushes the scores far apart, softmax saturates towards a one-hot,
         // and its gradient vanishes. Dividing by sqrt(H) brings the variance
         // back to ~1.
-        let scores = (scores / (self.head_size as f64).sqrt())?; // [B, T, T]
-
-        // Softmax over the last axis: for each query i, the weights over all
-        // keys j are positive and sum to 1.
-        softmax_last_dim(&scores) // [B, T, T]
+        scores / (self.head_size as f64).sqrt() // [B, T, T]
     }
 
-    /// `x` is [B, T, C], out is [B, T, H]: for every position, a weighted
-    /// average of all positions' values.
+    /// The attention pattern α: row `t` is how position `t` distributes its
+    /// attention over positions `s <= t`. `x` is [B, T, C], out is [B, T, T].
+    ///
+    /// α[t, s] reads "how much of position t comes from s". It is exactly 0
+    /// for every `s > t`, and every row sums to 1.
+    pub fn weights(&self, x: &Tensor) -> Result<Tensor> {
+        let scores = self.scores(x)?; // [B, T, T]
+        let (b, t, _) = scores.dims3()?;
+
+        // The mask goes in *before* the softmax, as -inf. The softmax
+        // denominator then never contains a future score: e^-inf = 0 drops
+        // it from the sum. Zeroing weights *after* the softmax would leave a
+        // future score in the denominator, and the future would still leak
+        // into the weights on the past.
+        let allowed = causal_mask(t, scores.device())? // [T, T]
+            .broadcast_as((b, t, t))?; // [B, T, T]
+        let minus_inf = Tensor::full(f32::NEG_INFINITY, (b, t, t), scores.device())?; // [B, T, T]
+        let masked = allowed.where_cond(&scores, &minus_inf)?; // [B, T, T]
+
+        // Softmax over s: for each query t, the weights over s <= t are
+        // positive and sum to 1. Row t = 0 always has a single allowed entry,
+        // so it is [1, 0, 0, ...]: the first token can only read itself.
+        softmax_last_dim(&masked) // [B, T, T]
+    }
+
+    /// `x` is [B, T, C], out is [B, T, H]: for every position `t`, a weighted
+    /// average of the values at positions `s <= t`.
     pub fn forward(&self, x: &Tensor) -> Result<Tensor> {
-        let wei = self.weights(x)?; // [B, T, T]
+        let alpha = self.weights(x)?; // [B, T, T]
         let v = self.value.forward(x)?; // [B, T, H]
 
-        // [B, T, T] @ [B, T, H] -> [B, T, H]. Row i of the output is
-        // sum over j of wei[i, j] * v[j].
-        wei.matmul(&v)
+        // [B, T, T] @ [B, T, H] -> [B, T, H]. Row t of the output is
+        // sum over s of α[t, s] * v[s], and α[t, s] = 0 for s > t.
+        alpha.matmul(&v)
     }
+}
+
+/// Which `[t, s]` pairs may attend: 1 where `s <= t`, 0 where `s > t`.
+/// Lower-triangular, [T, T].
+///
+/// ```text
+/// T = 4     s=0 s=1 s=2 s=3
+///   t=0      1   0   0   0
+///   t=1      1   1   0   0
+///   t=2      1   1   1   0
+///   t=3      1   1   1   1
+/// ```
+///
+/// The mask is the whole of causality. Nothing else in the model knows which
+/// direction time runs in.
+fn causal_mask(t: usize, device: &Device) -> Result<Tensor> {
+    let mut mask = Vec::with_capacity(t * t);
+    for row in 0..t {
+        for col in 0..t {
+            mask.push(u8::from(col <= row));
+        }
+    }
+    Tensor::from_vec(mask, (t, t), device) // [T, T]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use candle_core::{D, DType, Device, IndexOp};
+    use candle_core::{D, DType, IndexOp};
     use candle_nn::VarMap;
 
     const C: usize = 16;
@@ -97,13 +147,41 @@ mod tests {
         Tensor::randn(0f32, 1.0, (b, t, C), &Device::Cpu).unwrap() // [B, T, C]
     }
 
+    /// `x` with its last position replaced by a fresh random vector.
+    fn with_new_last_token(x: &Tensor) -> Tensor {
+        let (b, t, c) = x.dims3().unwrap();
+        let last = Tensor::randn(0f32, 1.0, (b, 1, c), &Device::Cpu).unwrap(); // [B, 1, C]
+        Tensor::cat(&[x.i((.., 0..t - 1, ..)).unwrap(), last], 1).unwrap() // [B, T, C]
+    }
+
+    /// Largest absolute difference between two tensors of equal shape.
+    fn max_diff(a: &Tensor, b: &Tensor) -> f32 {
+        (a - b)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .max(0)
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap()
+    }
+
     #[test]
     fn head_maps_channels_to_head_size() {
         let (head, _vm) = head();
         let x = random_input(2, 5);
 
+        assert_eq!(head.scores(&x).unwrap().dims(), &[2, 5, 5]); // [B, T, T]
         assert_eq!(head.weights(&x).unwrap().dims(), &[2, 5, 5]); // [B, T, T]
         assert_eq!(head.forward(&x).unwrap().dims(), &[2, 5, H]); // [B, T, H]
+    }
+
+    #[test]
+    fn causal_mask_is_lower_triangular() {
+        let mask: Vec<Vec<u8>> = causal_mask(3, &Device::Cpu).unwrap().to_vec2().unwrap();
+        assert_eq!(mask, vec![vec![1, 0, 0], vec![1, 1, 0], vec![1, 1, 1]]);
     }
 
     #[test]
@@ -124,30 +202,66 @@ mod tests {
     }
 
     #[test]
-    fn unmasked_head_sees_the_future() {
-        // The bug step 3 fixes, pinned as a test so the fix is visible.
-        // Change only the *last* position of the input; without a mask, the
-        // output at position 0 changes too — position 0 is reading a token
-        // it is supposed to predict.
-        //
-        // Step 3 turns this into its opposite: outputs at t are unchanged by
-        // anything after t.
+    fn future_weights_are_exactly_zero() {
+        // Not "small": exactly 0. e^-inf is 0 in floating point, and that
+        // is what makes the mask airtight rather than approximately so.
+        let (head, _vm) = head();
+        let x = random_input(1, 4);
+        let alpha: Vec<Vec<f32>> = head.weights(&x).unwrap().i(0).unwrap().to_vec2().unwrap(); // [T, T]
+
+        for (t, row) in alpha.iter().enumerate() {
+            for (s, &w) in row.iter().enumerate() {
+                if s > t {
+                    assert_eq!(w, 0.0, "α[{t}, {s}] = {w}, position {t} reads the future");
+                }
+            }
+        }
+        // Row 0 has only itself to read.
+        assert_eq!(alpha[0], vec![1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn masked_head_ignores_the_future() {
+        // The test from step 2, turned into its opposite. Change only the
+        // last position: the outputs at 0..T-1 must not move, and the output
+        // at T-1 must, or the test would pass for a head that ignores its
+        // input altogether.
         let (head, _vm) = head();
         let x = random_input(1, 4); // [1, 4, C]
+        let x2 = with_new_last_token(&x); // [1, 4, C]
 
-        let last = Tensor::randn(0f32, 1.0, (1, 1, C), &Device::Cpu).unwrap();
-        let x2 = Tensor::cat(&[x.i((.., 0..3, ..)).unwrap(), last], 1).unwrap(); // [1, 4, C]
+        let out1 = head.forward(&x).unwrap(); // [1, 4, H]
+        let out2 = head.forward(&x2).unwrap(); // [1, 4, H]
 
-        let out1 = head.forward(&x).unwrap().i((0, 0)).unwrap(); // [H]
-        let out2 = head.forward(&x2).unwrap().i((0, 0)).unwrap(); // [H]
-        let diff = (out1 - out2)
-            .unwrap()
-            .abs()
-            .unwrap()
-            .max(0)
-            .unwrap()
-            .to_scalar::<f32>()
-            .unwrap();
+        let past = max_diff(
+            &out1.i((.., 0..3, ..)).unwrap(),
+            &out2.i((.., 0..3, ..)).unwrap(),
+        );
+        let last = max_diff(&out1.i((.., 3, ..)).unwrap(), &out2.i((.., 3, ..)).unwrap());
+
+        // A tolerance instead of exact equality, only because the matmul is
+        // free to sum in a different order. A real leak moves things by
+        // ~0.1, which is five orders of magnitude above this.
+        assert!(past < 1e-6, "positions 0..3 reacted to position 3: {past}");
+        assert!(
+            last > 1e-4,
+            "position 3 did not react to its own input: {last}"
+        );
+    }
+
+    #[test]
+    fn without_the_mask_the_future_leaks() {
+        // The same experiment on the raw scores softmaxed directly, i.e.
+        // the step-2 head. Position 0 now reacts to position 3: the mask,
+        // and nothing else, is what stops it.
+        let (head, _vm) = head();
+        let x = random_input(1, 4);
+        let x2 = with_new_last_token(&x);
+
+        let unmasked = |x: &Tensor| softmax_last_dim(&head.scores(x).unwrap()).unwrap(); // [1, T, T]
+        let row0 = |a: Tensor| a.i((0, 0)).unwrap(); // [T]
+
+        let diff = max_diff(&row0(unmasked(&x)), &row0(unmasked(&x2)));
         assert!(
             diff > 1e-4,
             "position 0 did not react to position 3: {diff}"
