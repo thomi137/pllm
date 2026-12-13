@@ -224,3 +224,35 @@ estimated ~0.8–1 s/step (~45 min for 3000 steps); C=512 ~3–4 s/step (~3 h).
 - `grep` misbehaves on files under `out/` in this shell (likely an alias that
   respects `.gitignore`); use `awk` or `python3 -I` to read logs.
 - macOS `awk` lacks `asorti`.
+
+### Toy task: learning-rate checks (2026-12-13)
+
+`examples/toy_context.rs`, 20 runs per row, val sorted. Bigram floor 0.347,
+context floor 0.058. Before the long run, its three outcomes were assigned:
+≈ 0.35 stuck; between the floors, context used but not effectively (the
+corpus finding again); ≈ 0.058 only slow. The first two lead to measuring
+attention, the third to longer runs at a lower lr.
+
+| init | lr | steps | median | range | < 0.25 |
+|---|---|---|---|---|---|
+| Mixed | 0.03 | 600 | 0.181 | 0.08–0.44 | 13/20 |
+| Mixed | 3e-3 | 600 | 0.460 | 0.32–0.68 | 0/20 |
+| Mixed | 1e-3 | 600 | 0.700 | 0.49–0.84 | 0/20 |
+| Mixed | 3e-4 | 600 | 0.875 | 0.73–0.99 | 0/20 |
+| Gpt2 | 0.03 | 600 | 0.301 | 0.21–0.33 | 1/20 |
+| Gpt2 | 3e-3 | 600 | 0.351 | 0.34–0.38 | 0/20 |
+| Gpt2 | 1e-3 | 600 | 0.416 | 0.38–0.56 | 0/20 |
+| Gpt2 | 3e-4 | 600 | 0.630 | 0.54–0.76 | 0/20 |
+| **Gpt2** | **3e-3** | **6000** | **0.281** | 0.23–0.31 | 5/20 |
+| **Mixed** | **3e-3** | **6000** | **0.140** | 0.08–0.46 | 14/20 |
+
+At 600 steps a lower lr is simply slower. At 6000 steps both inits land in
+the middle case: below the bigram floor, far from 0.058. Gpt2 is tight
+around 0.28, about where it got at lr 0.03 in 600 steps (equal lr × steps,
+same place): it stalls there. Mixed scatters widely, its best runs near
+0.08. Not an lr problem. Next: trace the attention (mass on odd distances,
+entropy vs ln(t+1), ‖Δ‖/‖x‖ per block over training).
+
+Earlier checks, same day: the blocks have their own parameters (3,764,736
+counted = expected); with zeroed residual projections the 4-block model
+gives bitwise the 0-block logits (`blocks_with_zeroed_branches_are_the_identity`).
