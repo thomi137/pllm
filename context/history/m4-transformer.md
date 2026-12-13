@@ -109,21 +109,54 @@ Two findings:
    step 1000. The full std-1 model (5.62 @500) is only marginally better than
    no blocks (5.66 @500): +0.05, just above noise.
 
-## Open — in progress
+## Bottleneck test (2026-12-13)
 
-Testing why the direct path stalls at ~5.55:
+Why does the direct path stall at ~5.55? Two candidates, tested at lr 3e-3,
+2000 steps. Logs: `out/bottleneck/`.
 
-- **Learning rate control:** the M3 bigram at lr 3e-3 (it was trained at
-  0.05). If it also stalls near 5.5, the path is fine and lr explains it.
+- **Learning-rate control:** the M3 bigram at lr 3e-3 instead of 0.05.
 - **Softmax bottleneck** (user's hypothesis, Yang et al. 2018): a C-dim
   representation through a softmax over V can only express log-probability
   matrices of rank ~C+1. C = 128 against V = 1156 is 11% of full rank. Test:
-  `n_layer = 0`, C = 512. If it drops towards 4.7, rank is the limit, and C
-  is the lever, not lr. It would also explain why the blocks cannot help: the
-  bottleneck sits at the shared output.
+  `n_layer = 0` at C = 512.
 
-Logs: `out/bottleneck/`. Then: consistent GPT-2 init (D7), then a long run at
-the best settings against 4.58.
+| model (lr 3e-3) | 500 | 1000 | 1500 | 2000 | train@2000 |
+|---|---|---|---|---|---|
+| `n_layer=0`, C=128 (mean of 2) | 5.63 | 5.59 | 5.55 | **5.55** | — |
+| `n_layer=0`, C=512 | 4.96 | 4.93 | 4.89 | **4.885** | 4.53 |
+| bigram V×V | 6.40 | 5.61 | 5.14 | **4.858** | 4.65 |
+| bigram V×V at lr 0.05 (M3) | 4.64 | — | 4.56 | 4.58 @3000 | — |
+
+**Result: C is the lever, not the learning rate.**
+
+- At the same lr the bigram passes the C=128 floor without trouble (slow start
+  from its std-1 table, σ/η again, then 4.86 and still falling). So lr does
+  not explain the plateau.
+- C 128 → 512 cuts val by 0.67 nats, level with the full bigram at equal lr
+  and steps (4.885 vs 4.858). No bug in the path; its width is the limit.
+- That also explains why the blocks barely helped: every context passes
+  through the same C dimensions before `w_out` reads it.
+
+**Caveats, not yet resolved:**
+
+- *Rank or parameter count?* C=512 gives the path 2·512·1156 ≈ 1.18M
+  parameters, close to the bigram's 1.34M. This test cannot separate "rank"
+  from "more parameters".
+- *GPT-2's ratio is far more extreme* (C 768 vs V 50,257, 1.5%) and works.
+  So "11% rank is too little" holds for this corpus's bigram matrix through a
+  direct path, not as a general statement about context models. Whether the
+  full model hits the same limit is a separate question.
+
+## Next (proposed, not started)
+
+Raise C. Cost grows ~C² in the blocks: C=128 measured 0.28 s/step; C=256
+estimated ~0.8–1 s/step (~45 min for 3000 steps); C=512 ~3–4 s/step (~3 h).
+
+1. C = 256 with consistent GPT-2 init (D7): all weights std 0.02, residual
+   projections additionally × 1/√(2N).
+2. Check step-0 loss at ln V, then a few hundred steps against the existing
+   curves.
+3. A long run at lr 3e-3 against the bigram's 4.58.
 
 ## Tools added for this
 
