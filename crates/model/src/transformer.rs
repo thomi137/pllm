@@ -1240,6 +1240,57 @@ mod tests {
     }
 
     #[test]
+    fn blocks_with_zeroed_branches_are_the_identity() {
+        // The residual wiring test. A 4-block model contains the 0-block
+        // model as a special case: zero every branch's output projection and
+        // each block adds exactly 0 to the stream. Both models are built
+        // over one VarMap, so they share tok_emb, pos_emb, ln_f and w_out
+        // by name. The logits must then be identical, bit for bit: x + 0 is
+        // exactly x. A block that *replaced* the stream anywhere
+        // (x = attn(ln1(x))) would fail this.
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        let deep = Gpt::new(
+            &Config {
+                n_layer: 4,
+                ..small_cfg()
+            },
+            vb.clone(),
+        )
+        .unwrap();
+        let shallow = Gpt::new(
+            &Config {
+                n_layer: 0,
+                ..small_cfg()
+            },
+            vb,
+        )
+        .unwrap();
+
+        let x = ids(&[1, 2, 3, 4, 5]);
+        let before = max_diff(
+            &deep.forward(&x, Mode::Eval).unwrap(),
+            &shallow.forward(&x, Mode::Eval).unwrap(),
+        );
+        assert!(before > 1e-6, "the blocks do nothing even before zeroing");
+
+        let mut zeroed = 0;
+        for (name, var) in varmap.data().lock().unwrap().iter() {
+            if name.contains(".proj.") {
+                var.set(&var.as_tensor().zeros_like().unwrap()).unwrap();
+                zeroed += 1;
+            }
+        }
+        assert_eq!(zeroed, 4 * 2 * 2, "attn.proj and mlp.proj, weight and bias");
+
+        let after = max_diff(
+            &deep.forward(&x, Mode::Eval).unwrap(),
+            &shallow.forward(&x, Mode::Eval).unwrap(),
+        );
+        assert_eq!(after, 0.0, "zeroed blocks still change the logits");
+    }
+
+    #[test]
     fn gpt_learns_what_a_bigram_cannot() {
         // The corpus repeats 0 1 0 2. After a 1 or a 2 the next token is
         // certainly 0, but after a 0 it is 1 or 2, and only the token
