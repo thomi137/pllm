@@ -2,7 +2,7 @@
 //
 //   cargo run --release -p pllm-model --example train_bigram
 //
-// Arguments: [steps=3000] [corpus] [merge table]
+// Arguments: [steps=3000] [corpus] [merge table] [lr=0.05]
 use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW};
 use pllm_model::bigram::new_on_cpu;
@@ -17,6 +17,7 @@ fn main() -> candle_core::Result<()> {
         .get(2)
         .map_or("data/deu_news_2025_100K-sentences.txt", |s| s.as_str());
     let merges_path = args.get(3).map_or("out/bpe-de.txt", |s| s.as_str());
+    let lr: f64 = args.get(4).map_or(0.05, |s| s.parse().expect("lr"));
 
     let device = Device::Cpu;
     let shape = BatchShape {
@@ -44,7 +45,7 @@ fn main() -> candle_core::Result<()> {
     let mut opt = AdamW::new(
         varmap.all_vars(),
         ParamsAdamW {
-            lr: 0.05,
+            lr,
             ..Default::default()
         },
     )?;

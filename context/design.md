@@ -78,3 +78,109 @@ than with sinusoidal encodings, where every position shares the same function.
 change. Comparing val loss and looking at the learned table (do neighbouring
 positions end up with similar vectors?) is the instructive version of this
 question — answered with numbers instead of taste.
+
+---
+
+## D3 — One `LanguageModel` trait for every model
+
+**Decided:** 2026-12-10 (M4 step 1).
+
+**Decision.** `crates/model/src/lm.rs` defines the contract: `forward`
+(`[B, T]` ids → `[B, T, V]` logits) and `block_size`. `loss`, `generate`
+and the free function `estimate_loss` are written once against it. The
+bigram and the transformer both implement it.
+
+**Alternatives.** Copy `loss` / `estimate_loss` / `generate` per model.
+
+**Why.** The M3-vs-M4 comparison must come from the same code, or it compares
+implementations rather than models. `generate` crops the context to
+`block_size()`; the bigram reports 1, so it is fed exactly what it was fed
+before the refactor.
+
+---
+
+## D4 — Architecture config vs training settings
+
+**Decided:** 2026-12-12.
+
+**Decision.**
+
+- `transformer::Config` holds what fixes the model: `vocab_size`,
+  `block_size`, `n_embd`, `n_head`, `n_layer`, `dropout`. It will be saved
+  with a checkpoint (M5); `generate` must read it from there, never from
+  flags, or the weight shapes will not match.
+- Training settings (learning rate, warmup, steps, batch) live apart, in
+  `train.rs` and the example. They change per run and are not needed to load
+  a model.
+- `Config::validate` owns the rules (no zero sizes except `n_layer`,
+  `n_embd % n_head == 0`, dropout in `[0, 1)`). The CLI (M5) fills the struct
+  from flags and calls `validate`; it decides nothing itself.
+- `n_layer = 0` is allowed, as an ablation: embeddings → `ln_f` → `w_out`, a
+  bigram factorised through rank C.
+
+---
+
+## D5 — Train/eval mode passed explicitly
+
+**Decided:** 2026-12-13 (M4 step 6a).
+
+**Decision.** `forward` and `loss` take `Mode::Train | Mode::Eval`.
+`estimate_loss` and `generate` hard-code `Eval`; only the training step
+passes `Train`. Dropout acts only in `Train` and only when `p > 0`, so a
+`p = 0` model draws no masks at all.
+
+**Alternatives.** PyTorch-style `.train()` / `.eval()` state on the model.
+
+**Why.** Hidden state left in the wrong mode is a silent bug: a val loss
+measured with dropout on is systematically too high and nothing errors.
+Explicit modes make every call site state its mode (intent.md §7, "no hidden
+magic"). The test `reported_loss_and_sampling_ignore_dropout` builds two
+models over one `VarMap` (p = 0 and p = 0.5, same weights) and requires
+identical numbers; it was mutation-checked by switching `estimate_loss` to
+`Train`.
+
+Dropout defaults to 0.0: it fights overfitting, which has not been observed
+yet. Switching it on is a separate experiment with one variable.
+
+---
+
+## D6 — Reproducibility without a seed
+
+**Decided:** 2026-12-13.
+
+**Fact.** candle cannot seed its CPU RNG: `Device::Cpu.set_seed` returns
+"cannot seed the CPU rng with set_seed", and two models built in a row have
+different weights (checked). Every random init goes through `rand::rng()`.
+
+**Decision.** Experiments run each configuration at least twice. The noise
+level is the mean |run 1 − run 2|, pooled over all pairs. The decision rule
+is fixed *before* the runs: a difference counts only above twice the pooled
+noise. Batch sampling *is* seeded (`data::Rng`, seed 1234), so batches are
+identical across runs; only the weight init varies.
+
+**Alternative, deferred.** Generate every init ourselves from `data::Rng`
+(Box–Muller), threading an RNG through all constructors. Fully
+reproducible, but a change to every module; worth it only if the noise
+turns out large. Measured noise so far: 0.013–0.014 nats at 250–500 steps.
+
+---
+
+## D7 — Weight initialisation (OPEN)
+
+**Status:** under investigation, M4. See
+[history/m4-transformer.md](history/m4-transformer.md).
+
+**Current code.** Linear layers: candle's Kaiming normal, std √(2/fan_in).
+Residual projections (`attn.proj`, `mlp.proj`): that std × 1/√(2N), zero
+bias. `w_out`: std 0.02. Embeddings: `Gpt::EMBEDDING_STD` = 0.02.
+
+**What is known.** This mix does not work. With embeddings at 0.02 and
+Kaiming blocks, the first block's output (~0.7 per branch) overwrites a
+stream of ~0.03, the residual structure is gone, and the model sits at the
+unigram baseline (val ~6.2–6.35). With embeddings at std 1 it learns, but
+the 1/√(2N) factor is calibrated for a unit-scale stream, and std 0.02 is
+GPT-2's value only together with 0.02 for *all* weights.
+
+**Candidate.** Consistent GPT-2 init: every weight std 0.02, residual
+projections additionally × 1/√(2N). To be tested after the bottleneck
+question (history/m4) is settled.

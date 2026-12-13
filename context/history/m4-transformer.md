@@ -1,0 +1,140 @@
+# M4 — Transformer
+
+**Dates:** 2026-12-10 to (in progress)
+**Crate:** `crates/model` (`pllm-model`)
+**Branch:** `feature/transformer` (pushed; master gets it when M4 is done)
+**Status:** model built and tested; **diagnosis in progress**. The
+transformer does not yet beat the bigram (val 4.58).
+
+Design decisions made along the way are in [design.md](../design.md) D3–D7.
+This file is the experiment log: what was run, the numbers, where the logs
+are.
+
+## Build steps (done)
+
+| Step | What | Key test |
+|---|---|---|
+| 1 | `LanguageModel` trait (`lm.rs`), bigram ported | `generate` crops context: 1,2,3,3,3 |
+| 2 | `Head`, unmasked | leak test: position 0 reacts to position 3 |
+| 3 | causal mask, built once per head, additive (0 / −∞), sliced to [T, T] | α exactly 0 above diagonal; outputs 0..t unchanged by t+1 |
+| 4 | `Config`, `MultiHeadAttention` | every head its own weights (14 vars, not 5; mutation-checked) |
+| 4a | `Mlp` C→4C→C, GELU (tanh approx.) | per-position: whole sequence = each position alone |
+| 4b | `Block`, pre-norm, separate ln1/ln2, residual proj × 1/√(2N) | ln1/ln2 separate (22 vars, not 20; mutation-checked) |
+| 5 | `Gpt`: tok+pos → N blocks → ln_f → w_out (0.02, no bias) | step-0 loss within 0.015 of ln V; 0 1 0 2 corpus: 0.07–0.19 vs bigram floor 0.347 |
+| 6a | dropout via explicit `Mode` (D5), default 0 | eval identical for p=0 and p=0.5 over one VarMap (mutation-checked) |
+| 6b | `train.rs` linear warmup (off), `examples/train_transformer.rs` | — |
+
+The user's notes shaped steps 3–6 (additive mask, mask built once, pre-norm
+vs post-norm, ln_f, 1/√(2N), dropout off by default and the eval path).
+
+## Run 1 — first full run (2026-12-12)
+
+`Config::small` with `block_size = 64` (= T, so no position row goes
+untrained), lr 1e-3, emb std 0.02, 3000 steps, batch [32, 64], seed 1234.
+Log: `out/m4-run1.log`.
+
+```
+parameters 1,095,936     0.282 s/step, 904 s total
+step     0  train 7.059  val 7.061
+step   500  train 5.535  val 5.738
+step  3000  train 5.298  val 5.548      bigram: 4.58
+```
+
+A nat *behind* the bigram, train flat. Not overfitting (train stuck too).
+
+## Ruled out
+
+- **Initial loss:** step 0 at ln V (7.05), as designed.
+- **Mask direction:** `row_t_reads_exactly_t_plus_one_positions` — every row t
+  reads exactly s = 0..=t. An inverted or transposed mask would fail it.
+- **A bug that stops learning:** `examples/overfit_batch` (one fixed [32, 64]
+  batch, 200 steps):
+
+  | lr | emb std | step 100 | step 200 |
+  |---|---|---|---|
+  | 1e-3 | 1 | 2.54 | 1.26 |
+  | 1e-3 | 0.02 | 3.18 | 1.87 |
+  | 3e-3 | 0.02 | 1.34 | 0.69 |
+  | 1e-2 | 0.02 | 0.42 | 0.21 |
+
+  Speed scales with lr; nothing stalls. Note std 1 memorises faster: random
+  vectors of amplitude 1 are already separated (a random-features effect),
+  so this test says nothing about the init question.
+
+## Sweep — lr × embedding std (2026-12-13)
+
+500 steps, eval at 250 and 500, two runs per config (candle cannot be seeded,
+D6). Logs: `out/sweep/`. Rule fixed beforehand: an effect counts above 2× the
+pooled noise.
+
+| config | val@500 mean | train@500 | gap | Δ 250→500 |
+|---|---|---|---|---|
+| lr 1e-3, std 1 | 5.727 | 5.546 | 0.18 | −0.155 |
+| lr 1e-3, std 0.02 | 6.221 | 6.149 | 0.07 | −0.015 |
+| lr 3e-3, std 1 | **5.622** | 5.414 | 0.21 | −0.088 |
+| lr 3e-3, std 0.02 | 6.235 | 6.153 | 0.08 | −0.012 |
+| lr 1e-2, std 1 | 5.680 | 5.484 | 0.20 | −0.035 |
+| lr 1e-2, std 0.02 | 6.351 | 6.258 | 0.09 | −0.004 |
+
+Pooled noise 0.013 (@250) / 0.014 (@500); threshold 0.029. Std 1 wins by
+0.49–0.67 at every lr. **Std 0.02 runs sit at the unigram baseline (6.196)**:
+the model uses no token information at all.
+
+The user's prediction (std 0.02 learns faster, via LayerNorm's 1/σ gradient)
+was wrong. The user's correction: Adam divides a uniform gradient scale back
+out, so that mechanism barely acts; what matters is σ/η (Adam steps are ~η,
+so overwriting noise of amplitude σ takes ~σ/η steps).
+
+## Ablation — `n_layer = 0` (2026-12-13)
+
+Embeddings → ln_f → w_out only: a rank-128 factorised bigram. lr 3e-3, 2000
+steps, two runs per init. Logs: `out/ablation/`.
+
+| | 500 | 1000 | 2000 |
+|---|---|---|---|
+| std 0.02 (r1 / r2) | 5.61 / 5.64 | 5.58 / 5.60 | **5.553 / 5.554** |
+| std 1 (r1 / r2) | 5.67 / 5.66 | 5.64 / 5.62 | **5.603 / 5.597** |
+
+Two findings:
+
+1. **Init question explained (user's mechanism).** Without blocks, std 0.02
+   works (better than std 1 by 0.05, noise ≤ 0.006). With blocks it collapses
+   to unigram. LayerNorm makes each branch's output scale independent of the
+   stream's; with Kaiming init a branch adds ~0.7 while the 0.02 stream is
+   ~0.03, so block 1 overwrites it ~25×. The 1/√(2N) factor assumes a
+   unit-scale stream; 0.02 belongs with 0.02 for *all* weights (GPT-2).
+   Std 1's 0.05 disadvantage here is plausibly `pos_emb` noise at full
+   amplitude, which the bigram task does not need.
+2. **The direct path itself lags the bigram** by ~1 nat and flattens from
+   step 1000. The full std-1 model (5.62 @500) is only marginally better than
+   no blocks (5.66 @500): +0.05, just above noise.
+
+## Open — in progress
+
+Testing why the direct path stalls at ~5.55:
+
+- **Learning rate control:** the M3 bigram at lr 3e-3 (it was trained at
+  0.05). If it also stalls near 5.5, the path is fine and lr explains it.
+- **Softmax bottleneck** (user's hypothesis, Yang et al. 2018): a C-dim
+  representation through a softmax over V can only express log-probability
+  matrices of rank ~C+1. C = 128 against V = 1156 is 11% of full rank. Test:
+  `n_layer = 0`, C = 512. If it drops towards 4.7, rank is the limit, and C
+  is the lever, not lr. It would also explain why the blocks cannot help: the
+  bottleneck sits at the shared output.
+
+Logs: `out/bottleneck/`. Then: consistent GPT-2 init (D7), then a long run at
+the best settings against 4.58.
+
+## Tools added for this
+
+- `examples/overfit_batch.rs` — `[steps] [lr]`; the bug-vs-speed discriminator.
+- `examples/train_transformer.rs` — `[steps] [lr] [emb_std] [eval_every]
+  [n_layer] [n_embd]`; `eval_every = 500` keeps the loop comparable with M3.
+- `examples/train_bigram.rs` — gained `[lr]` as 4th argument.
+- `Gpt::with_embedding_std`, `Config.n_layer = 0`.
+
+## Practical notes
+
+- `grep` misbehaves on files under `out/` in this shell (likely an alias that
+  respects `.gitignore`); use `awk` or `python3 -I` to read logs.
+- macOS `awk` lacks `asorti`.

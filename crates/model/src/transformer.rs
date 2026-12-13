@@ -38,6 +38,11 @@ pub struct Config {
     /// Heads per attention layer. Each gets `n_embd / n_head` channels.
     pub n_head: usize,
     /// Transformer blocks stacked on top of each other.
+    ///
+    /// 0 is allowed, as an ablation: no blocks leaves
+    /// `tok_emb + pos_emb -> ln_f -> w_out`, a bigram factorised through
+    /// rank C. Whatever a full model fails to learn that this one learns,
+    /// the blocks are responsible for.
     pub n_layer: usize,
     /// Dropout probability, applied in `Mode::Train` only: to α after the
     /// softmax, after each residual branch's output projection, and to the
@@ -83,7 +88,6 @@ impl Config {
             ("block_size", self.block_size),
             ("n_embd", self.n_embd),
             ("n_head", self.n_head),
-            ("n_layer", self.n_layer),
         ];
         for (name, value) in fields {
             if value == 0 {
@@ -821,7 +825,7 @@ mod tests {
     #[test]
     fn config_rejects_zero_sizes() {
         let cfg = Config {
-            n_layer: 0,
+            n_embd: 0,
             ..small_cfg()
         };
         assert!(cfg.validate().is_err());
@@ -1148,6 +1152,23 @@ mod tests {
     }
 
     // Dropout
+
+    #[test]
+    fn zero_layers_is_a_valid_ablation() {
+        // No blocks: embeddings -> ln_f -> w_out. Must build and run.
+        let cfg = Config {
+            n_layer: 0,
+            ..small_cfg()
+        };
+        assert!(cfg.validate().is_ok());
+        let (gpt, varmap) = gpt(&cfg);
+        assert_eq!(
+            gpt.forward(&ids(&[1, 2, 3]), Mode::Eval).unwrap().dims(),
+            &[1, 3, cfg.vocab_size]
+        );
+        // tok_emb, pos_emb, ln_f (γ, β), w_out: 5 tensors, no block weights.
+        assert_eq!(varmap.all_vars().len(), 5);
+    }
 
     #[test]
     fn config_rejects_dropout_outside_zero_to_one() {

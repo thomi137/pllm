@@ -3,7 +3,7 @@
 //   cargo run --release -p pllm-model --example train_transformer -- [steps]
 //
 // Arguments: [steps=3000] [lr=1e-3] [emb_std=0.02] [eval_every=500]
-//            [corpus] [merge table]
+//            [n_layer=4] [n_embd=128] [corpus] [merge table]
 //
 // Built to be compared with train_bigram (val 4.58). Kept identical on
 // purpose: tokenizer, the 90/10 positional split, batch [32, 64], batch
@@ -34,10 +34,12 @@ fn main() -> candle_core::Result<()> {
         .get(3)
         .map_or(Gpt::EMBEDDING_STD, |s| s.parse().expect("emb_std"));
     let eval_every: usize = args.get(4).map_or(500, |s| s.parse().expect("eval_every"));
+    let n_layer: usize = args.get(5).map_or(4, |s| s.parse().expect("n_layer"));
+    let n_embd: usize = args.get(6).map_or(128, |s| s.parse().expect("n_embd"));
     let corpus_path = args
-        .get(5)
+        .get(7)
         .map_or("data/deu_news_2025_100K-sentences.txt", |s| s.as_str());
-    let merges_path = args.get(6).map_or("out/bpe-de.txt", |s| s.as_str());
+    let merges_path = args.get(8).map_or("out/bpe-de.txt", |s| s.as_str());
 
     let device = Device::Cpu;
     let shape = BatchShape {
@@ -66,6 +68,8 @@ fn main() -> candle_core::Result<()> {
     // still feed them.
     let cfg = Config {
         block_size: shape.block,
+        n_layer,
+        n_embd,
         ..Config::small(vocab)
     };
     let varmap = VarMap::new();
