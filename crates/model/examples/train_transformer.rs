@@ -2,7 +2,7 @@
 //
 //   cargo run --release -p pllm-model --example train_transformer -- [steps]
 //
-// Arguments: [steps=3000] [lr=1e-3] [emb_std=0.02] [eval_every=500]
+// Arguments: [steps=3000] [lr=1e-3] [init=0.02] [eval_every=500]
 //            [n_layer=4] [n_embd=128] [corpus] [merge table]
 //
 // Built to be compared with train_bigram (val 4.58). Kept identical on
@@ -16,12 +16,15 @@
 // right for a lookup table; a transformer needs much less. The first run
 // at 1e-3 was far too slow (val 5.55 after 3000 steps, history/m4).
 //
+// init: `gpt2` for GPT-2's scheme throughout, or a number for the mixed
+// scheme with that embedding std (0.02 is the default, 1 is candle's).
+//
 // The weight init is not reproducible: candle cannot seed its CPU RNG.
 use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarBuilder, VarMap};
 use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
 use pllm_model::train::learning_rate;
-use pllm_model::{Config, Gpt, LanguageModel, Mode, estimate_loss, load_corpus};
+use pllm_model::{Config, Gpt, LanguageModel, Mode, WeightInit, estimate_loss, load_corpus};
 
 /// 0 = no warmup. Switch on only if the loss jumps in the first steps.
 const WARMUP_STEPS: usize = 0;
@@ -30,9 +33,13 @@ fn main() -> candle_core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let steps: usize = args.get(1).map_or(3000, |s| s.parse().expect("steps"));
     let lr: f64 = args.get(2).map_or(1e-3, |s| s.parse().expect("lr"));
-    let emb_std: f64 = args
-        .get(3)
-        .map_or(Gpt::EMBEDDING_STD, |s| s.parse().expect("emb_std"));
+    let init = match args.get(3).map(|s| s.as_str()) {
+        None => Gpt::DEFAULT_INIT,
+        Some("gpt2") => WeightInit::Gpt2,
+        Some(s) => WeightInit::Mixed {
+            embedding_std: s.parse().expect("init: `gpt2` or an embedding std"),
+        },
+    };
     let eval_every: usize = args.get(4).map_or(500, |s| s.parse().expect("eval_every"));
     let n_layer: usize = args.get(5).map_or(4, |s| s.parse().expect("n_layer"));
     let n_embd: usize = args.get(6).map_or(128, |s| s.parse().expect("n_embd"));
@@ -74,10 +81,10 @@ fn main() -> candle_core::Result<()> {
     };
     let varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, candle_core::DType::F32, &device);
-    let model = Gpt::with_embedding_std(&cfg, emb_std, vb)?;
+    let model = Gpt::with_init(&cfg, init, vb)?;
     let params: usize = varmap.all_vars().iter().map(|v| v.elem_count()).sum();
     println!("{cfg:?}");
-    println!("lr {lr}, embedding std {emb_std}, warmup {WARMUP_STEPS}");
+    println!("lr {lr}, init {init:?}, warmup {WARMUP_STEPS}");
     println!("parameters : {params}\n");
 
     let mut opt = AdamW::new(

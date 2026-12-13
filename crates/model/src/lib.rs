@@ -12,7 +12,7 @@ pub mod transformer;
 pub use bigram::BigramModel;
 pub use data::{Dataset, Rng, Split};
 pub use lm::{LanguageModel, Mode, estimate_loss};
-pub use transformer::{Config, Gpt};
+pub use transformer::{Config, Gpt, WeightInit};
 
 use candle_core::Result;
 use pllm_tokenizer::{Bpe, clean};
