@@ -147,7 +147,60 @@ Why does the direct path stall at ~5.55? Two candidates, tested at lr 3e-3,
   direct path, not as a general statement about context models. Whether the
   full model hits the same limit is a separate question.
 
-## Next (proposed, not started)
+## Final batch at C = 256 (2026-12-13)
+
+Stop rule fixed before the run: val < 4.58 → M4 done; blocks clearly add
+more than the 0.05 they added at C = 128 → M4 closes, the gap is the
+bottleneck; blocks still add ≈ 0.05 → a real problem, the only case for
+more diagnosis. Logs: `out/c256/`. lr 3e-3, batch [32, 64].
+
+**Init, 4 layers, 500 steps** (rule: replace the default only for > 0.029):
+
+| init | val@250 | val@500 |
+|---|---|---|
+| Mixed (emb 0.02) | 6.259 | 6.248 (unigram collapse again) |
+| Gpt2 | 5.613 | **5.492** |
+
+**3000 steps, Gpt2 init:**
+
+| | params | val@500 | val@1000 | val@2000 | val@3000 | train@3000 | s/step |
+|---|---|---|---|---|---|---|---|
+| 4 layers | 3.76M | 5.524 | 5.449 | 5.423 | **5.406** | 5.111 | 0.40 |
+| 0 layers | 0.61M | 5.226 | 5.159 | 5.154 | **5.149** | 4.787 | 0.12 |
+
+**Result: third branch.** The blocks do not add 0.05; they *subtract*
+0.26. And not only on val: the 4-layer model is worse on **train** too
+(5.11 vs 4.79). The 4-layer model contains the 0-layer one as a special
+case (every residual branch at zero), so this is not capacity and not
+overfitting. Something stops the blocks from being trained usefully.
+
+Train/val gap: 0.30 (4 layers), 0.36 (0 layers), already 0.25 at step 500.
+The bigram at lr 3e-3 has 0.21. Mostly the positional split (val is the
+last 10% of the corpus), growing by ~0.05–0.1 over the run. Mild; not the
+problem.
+
+The 0-layer path at C = 256 lands at 5.15, between C = 128 (5.55) and
+C = 512 (4.885), as the bottleneck predicts.
+
+### The toy test reproduces it
+
+`gpt_learns_what_a_bigram_cannot` (vocab 3, sequence 0 1 0 2, lr 0.03, 600
+steps; bigram floor 0.347, context floor 0.058) failed on the committed
+code. 20 runs per init, val sorted:
+
+- **Mixed:** 0.108 … 0.576, median ~0.21; 9/20 above the 0.25 bound, 5
+  above the bigram floor. (Earlier measured 10/10 passing; that sample was
+  lucky.) The test is flaky as committed.
+- **Gpt2:** 0.204 … 0.327, median 0.29; 17/20 above 0.25. Reliably just
+  below the bigram floor: hardly any use of context.
+
+So a 1.5-second test shows the same failure as the 20-minute run: the
+attention does not learn to use context. Not yet explained.
+
+D7 is therefore *not* closed: Gpt2 beats Mixed on the corpus at step 500,
+but neither scheme gets the blocks to work. Default stays Mixed.
+
+## Next (superseded by the batch above)
 
 Raise C. Cost grows ~C² in the blocks: C=128 measured 0.28 s/step; C=256
 estimated ~0.8–1 s/step (~45 min for 3000 steps); C=512 ~3–4 s/step (~3 h).
