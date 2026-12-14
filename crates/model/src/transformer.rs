@@ -10,11 +10,8 @@
 //! blocks, final norm, output projection). Everything is sized by one
 //! `Config`.
 
-use candle_core::{Device, IndexOp, Result, Tensor};
-use candle_nn::{
-    Embedding, Init, LayerNorm, Linear, Module, VarBuilder, embedding, layer_norm, linear,
-    linear_no_bias, ops::softmax_last_dim,
-};
+use candle_core::{D, Device, IndexOp, Result, Tensor};
+use candle_nn::{Embedding, Init, Linear, Module, VarBuilder, embedding, linear, linear_no_bias};
 
 use crate::lm::{LanguageModel, Mode};
 
@@ -230,7 +227,7 @@ impl Head {
         // Softmax over s: for each query t, the weights over s <= t are
         // positive and sum to 1. Row t = 0 always has a single allowed entry,
         // so it is [1, 0, 0, ...]: the first token can only read itself.
-        softmax_last_dim(&masked) // [B, T, T]
+        softmax_last(&masked) // [B, T, T]
     }
 
     /// `x` is [B, T, C], out is [B, T, H]: for every position `t`, a weighted
@@ -349,6 +346,50 @@ impl Mlp {
 
         let out = self.proj.forward(&h)?; // [B, T, C]
         dropout(&out, self.dropout, mode) // [B, T, C]
+    }
+}
+
+/// LayerNorm, written out: normalise each position's C channels to mean 0
+/// and variance 1, then scale by γ and shift by β (both learned, [C]).
+///
+/// ```text
+/// x̂ = (x - mean(x)) / √(var(x) + ε)        over the last axis, per position
+/// y = γ · x̂ + β
+/// ```
+///
+/// Why not candle's `LayerNorm`: for contiguous input it calls a fused
+/// kernel through `apply_op3_no_bwd`, which records no backward pass. The
+/// output is then a leaf of the graph, and the gradient silently stops
+/// there: γ, β and everything *below* the norm never train, with no error.
+/// That was M4's bug for its first two weeks: only `w_out`, above `ln_f`,
+/// ever learned (history/m4-transformer.md). Built from ordinary tensor ops,
+/// every step here has a backward pass.
+pub struct LayerNorm {
+    gamma: Tensor, // [C], starts at 1
+    beta: Tensor,  // [C], starts at 0
+    eps: f64,
+}
+
+/// A LayerNorm over `size` channels. The parameter names `weight` and
+/// `bias` are candle's, so checkpoints and tests see the same names.
+pub fn layer_norm(size: usize, eps: f64, vb: VarBuilder) -> Result<LayerNorm> {
+    Ok(LayerNorm {
+        gamma: vb.get_with_hints(size, "weight", Init::Const(1.0))?,
+        beta: vb.get_with_hints(size, "bias", Init::Const(0.0))?,
+        eps,
+    })
+}
+
+impl Module for LayerNorm {
+    /// `x` is [..., C], out is [..., C].
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let c = x.dim(D::Minus1)? as f64;
+        let mean = (x.sum_keepdim(D::Minus1)? / c)?; // [..., 1]
+        let centred = x.broadcast_sub(&mean)?; // [..., C]
+        // The biased variance (divide by C, not C - 1), as LayerNorm defines it.
+        let var = (centred.sqr()?.sum_keepdim(D::Minus1)? / c)?; // [..., 1]
+        let x_hat = centred.broadcast_div(&(var + self.eps)?.sqrt()?)?; // [..., C]
+        x_hat.broadcast_mul(&self.gamma)?.broadcast_add(&self.beta) // [..., C]
     }
 }
 
@@ -546,6 +587,27 @@ fn dropout(x: &Tensor, p: f32, mode: Mode) -> Result<Tensor> {
         Mode::Train if p > 0.0 => candle_nn::ops::dropout(x, p),
         _ => Ok(x.clone()),
     }
+}
+
+/// Softmax over the last axis, written out:
+///
+/// ```text
+/// softmax(z)_i = exp(z_i - max z) / Σ_j exp(z_j - max z)
+/// ```
+///
+/// Subtracting the row's maximum changes nothing mathematically (it cancels
+/// between numerator and denominator) but keeps exp from overflowing. A
+/// masked -inf becomes exp(-inf) = 0, exactly.
+///
+/// Why not candle's `softmax_last_dim`: like its fused LayerNorm, it runs
+/// through `apply_op1_no_bwd` and records no backward pass. In attention
+/// that cut W_Q and W_K off from the loss; W_V still trained, through the
+/// matmul α·V that comes after it.
+fn softmax_last(z: &Tensor) -> Result<Tensor> {
+    let max = z.max_keepdim(D::Minus1)?; // [..., 1]
+    let e = z.broadcast_sub(&max)?.exp()?; // [..., N]
+    let sum = e.sum_keepdim(D::Minus1)?; // [..., 1]
+    e.broadcast_div(&sum) // [..., N]
 }
 
 /// The additive causal mask, [T, T] in f32: 0 where `s <= t` (may attend),
@@ -761,7 +823,7 @@ mod tests {
         let x = random_input(1, 4);
         let x2 = with_new_last_token(&x);
 
-        let unmasked = |x: &Tensor| softmax_last_dim(&head.scores(x).unwrap()).unwrap(); // [1, T, T]
+        let unmasked = |x: &Tensor| softmax_last(&head.scores(x).unwrap()).unwrap(); // [1, T, T]
         let row0 = |a: Tensor| a.i((0, 0)).unwrap(); // [T]
 
         let diff = max_diff(&row0(unmasked(&x)), &row0(unmasked(&x2)));
@@ -809,10 +871,7 @@ mod tests {
     fn mha() -> (MultiHeadAttention, VarMap) {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        (
-            MultiHeadAttention::new(&small_cfg(), vb).unwrap(),
-            varmap,
-        )
+        (MultiHeadAttention::new(&small_cfg(), vb).unwrap(), varmap)
     }
 
     #[test]
@@ -922,6 +981,50 @@ mod tests {
             &out2.i((.., 0..3, ..)).unwrap(),
         );
         assert!(past < 1e-6, "positions 0..3 reacted to position 3: {past}");
+    }
+
+    #[test]
+    fn layer_norm_matches_candle() {
+        // Same numbers as candle's own LayerNorm, which is right in the
+        // forward direction; only its backward is missing.
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        let ours = layer_norm(C, 1e-5, vb.pp("ln")).unwrap();
+        let theirs = candle_nn::layer_norm(C, 1e-5, vb.pp("ln")).unwrap(); // same γ, β
+        let x = random_input(2, 5); // [B, T, C]
+        let diff = max_diff(&ours.forward(&x).unwrap(), &theirs.forward(&x).unwrap());
+        assert!(diff < 1e-5, "differs from candle by {diff}");
+    }
+
+    #[test]
+    fn layer_norm_passes_the_gradient_on() {
+        // The bug: candle's fused LayerNorm returns no gradient for its
+        // input, γ or β. Here all three must get one, and a non-zero one.
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        let ln = layer_norm(C, 1e-5, vb).unwrap();
+        let x = candle_core::Var::from_tensor(&random_input(2, 5)).unwrap(); // [B, T, C]
+        // A random weighting, so the loss is not one that LayerNorm makes
+        // constant (the plain sum of a normalised row is always 0).
+        let w = random_input(2, 5);
+        let loss = (ln.forward(x.as_tensor()).unwrap() * w)
+            .unwrap()
+            .sum_all()
+            .unwrap();
+        let grads = loss.backward().unwrap();
+        for (name, t) in [("x", x.as_tensor()), ("γ", &ln.gamma), ("β", &ln.beta)] {
+            let g = grads
+                .get(t)
+                .unwrap_or_else(|| panic!("no gradient for {name}"));
+            let size = g
+                .abs()
+                .unwrap()
+                .max_all()
+                .unwrap()
+                .to_scalar::<f32>()
+                .unwrap();
+            assert!(size > 1e-6, "gradient for {name} is zero");
+        }
     }
 
     #[test]
@@ -1147,6 +1250,54 @@ mod tests {
             val < 0.25,
             "val {val:.3}: should head for 0.058, well below the bigram floor {bigram_floor:.3}"
         );
+    }
+
+    #[test]
+    fn two_steps_move_every_parameter() {
+        // The test that would have caught M4's LayerNorm bug on day one:
+        // two optimiser steps must change every single parameter. A
+        // parameter that stays put gets no gradient, and something between
+        // it and the loss has cut the graph. Under the default init every
+        // parameter's gradient is non-zero by the second step: under ReZero
+        // the branch weights get none in the first, while α is still 0
+        // and the branch's output is multiplied away. Step 1 moves α, step
+        // 2 everything else.
+        let cfg = Config {
+            n_layer: 2,
+            ..small_cfg()
+        };
+        let (gpt, varmap) = gpt(&cfg);
+        let before: Vec<(String, Tensor)> = {
+            let vars = varmap.data().lock().unwrap();
+            vars.iter()
+                .map(|(n, v)| (n.clone(), v.as_tensor().copy().unwrap()))
+                .collect()
+        };
+
+        let data = Dataset::new((0..2000u32).map(|i| (i * 7) % 10).collect(), 10, 0.1);
+        let shape = BatchShape {
+            batch: 8,
+            block: BLOCK,
+        };
+        let (x, y) = data
+            .batch(Split::Train, shape, &mut Rng::new(1), &Device::Cpu)
+            .unwrap();
+        let mut opt = AdamW::new(varmap.all_vars(), ParamsAdamW::default()).unwrap();
+        for _ in 0..2 {
+            opt.backward_step(&gpt.loss(&x, &y, Mode::Train).unwrap())
+                .unwrap();
+        }
+
+        let vars = varmap.data().lock().unwrap();
+        let mut frozen = Vec::new();
+        for (name, old) in &before {
+            if max_diff(vars[name].as_tensor(), old) == 0.0 {
+                frozen.push(name.clone());
+            }
+        }
+        frozen.sort();
+        assert!(frozen.is_empty(), "never updated: {frozen:?}");
+        assert_eq!(before.len(), vars.len());
     }
 
     // Dropout
