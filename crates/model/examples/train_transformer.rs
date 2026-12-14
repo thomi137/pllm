@@ -2,29 +2,33 @@
 //
 //   cargo run --release -p pllm-model --example train_transformer -- [steps]
 //
-// Arguments: [steps=3000] [lr=1e-3] [init=0.02] [eval_every=500]
-//            [n_layer=4] [n_embd=128] [corpus] [merge table]
+// Arguments: [steps=3000] [lr=1e-3] [eval_every=500] [n_layer=4]
+//            [n_embd=512] [block=128] [corpus] [merge table]
 //
-// Built to be compared with train_bigram (val 4.58). Kept identical on
-// purpose: tokenizer, the 90/10 positional split, batch [32, 64], batch
-// seed 1234, and the loop structure, including where the loss estimates
-// draw from the same rng. If any of these differs, the two numbers are not
-// comparable. eval_every changes that structure: anything but 500 is for
-// experiments, not for the comparison.
+// Built to be compared with train_bigram (val 4.58), but the real M4
+// measurement is Delta_blocks: run twice, once at n_layer=0, at the same
+// n_embd/block, and compare (history/m4-transformer.md, design.md D7). The
+// n_layer=0 path is a rank-n_embd factorised bigram; whatever it cannot
+// learn that n_layer=4 can is what the blocks are for.
 //
-// What differs, unavoidably: the model, and the learning rate. 0.05 was
-// right for a lookup table; a transformer needs much less. The first run
-// at 1e-3 was far too slow (val 5.55 after 3000 steps, history/m4).
+// eval_every, n_embd and block change the loop structure or the model size:
+// only the 3000-step default comparison against the bigram is apples to
+// apples; sweeps are for experiments, not for that one number.
 //
-// init: `gpt2` for GPT-2's scheme throughout, or a number for the mixed
-// scheme with that embedding std (0.02 is the default, 1 is candle's).
+// Defaults sized for the softmax-rank bottleneck, not for speed: C=512
+// clears ~44% of V (history/m4-transformer.md's C=256 batch found 256 at
+// 20% still short), and T=128 is twice M3's window so attention has
+// something to do. Both make this slow on a laptop CPU (hours, not
+// minutes) -- drop n_embd back to 128 for a quick check.
 //
-// The weight init is not reproducible: candle cannot seed its CPU RNG.
+// Weight init (design.md D7): Kaiming everywhere, ReZero zeroes every
+// block at the start, so there is no init knob left to pass here. Not
+// reproducible either way: candle cannot seed its CPU RNG.
 use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarBuilder, VarMap};
 use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
 use pllm_model::train::learning_rate;
-use pllm_model::{Config, Gpt, LanguageModel, Mode, WeightInit, estimate_loss, load_corpus};
+use pllm_model::{Config, Gpt, LanguageModel, Mode, estimate_loss, load_corpus};
 
 /// 0 = no warmup. Switch on only if the loss jumps in the first steps.
 const WARMUP_STEPS: usize = 0;
@@ -33,26 +37,17 @@ fn main() -> candle_core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let steps: usize = args.get(1).map_or(3000, |s| s.parse().expect("steps"));
     let lr: f64 = args.get(2).map_or(1e-3, |s| s.parse().expect("lr"));
-    let init = match args.get(3).map(|s| s.as_str()) {
-        None => Gpt::DEFAULT_INIT,
-        Some("gpt2") => WeightInit::Gpt2,
-        Some(s) => WeightInit::Mixed {
-            embedding_std: s.parse().expect("init: `gpt2` or an embedding std"),
-        },
-    };
-    let eval_every: usize = args.get(4).map_or(500, |s| s.parse().expect("eval_every"));
-    let n_layer: usize = args.get(5).map_or(4, |s| s.parse().expect("n_layer"));
-    let n_embd: usize = args.get(6).map_or(128, |s| s.parse().expect("n_embd"));
+    let eval_every: usize = args.get(3).map_or(500, |s| s.parse().expect("eval_every"));
+    let n_layer: usize = args.get(4).map_or(4, |s| s.parse().expect("n_layer"));
+    let n_embd: usize = args.get(5).map_or(512, |s| s.parse().expect("n_embd"));
+    let block: usize = args.get(6).map_or(128, |s| s.parse().expect("block"));
     let corpus_path = args
         .get(7)
-        .map_or("data/deu_news_2025_100K-sentences.txt", |s| s.as_str());
+        .map_or("data/deu-ch_newscrawl_2012_1M-sentences.txt", |s| s.as_str());
     let merges_path = args.get(8).map_or("out/bpe-de.txt", |s| s.as_str());
 
     let device = Device::Cpu;
-    let shape = BatchShape {
-        batch: 32,
-        block: 64,
-    }; // [B, T] = [32, 64], as in M3
+    let shape = BatchShape { batch: 32, block }; // [B, T]
 
     let (tokens, bpe) = load_corpus(corpus_path, merges_path)?;
     let vocab = bpe.vocab_size();
@@ -70,9 +65,9 @@ fn main() -> candle_core::Result<()> {
     println!("baseline unigram : {unigram:.4}");
     println!("bigram (M3)      : 4.58 val\n");
 
-    // block_size = T. With the default 128 but training windows of 64,
-    // position rows 64..127 would never be trained, and generate would
-    // still feed them.
+    // block_size = T: the position table must have exactly as many rows as
+    // the training windows are long, or rows past it never get trained and
+    // generate would still feed them.
     let cfg = Config {
         block_size: shape.block,
         n_layer,
@@ -81,10 +76,10 @@ fn main() -> candle_core::Result<()> {
     };
     let varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, candle_core::DType::F32, &device);
-    let model = Gpt::with_init(&cfg, init, vb)?;
+    let model = Gpt::new(&cfg, vb)?;
     let params: usize = varmap.all_vars().iter().map(|v| v.elem_count()).sum();
     println!("{cfg:?}");
-    println!("lr {lr}, init {init:?}, warmup {WARMUP_STEPS}");
+    println!("lr {lr}, warmup {WARMUP_STEPS}");
     println!("parameters : {params}\n");
 
     let mut opt = AdamW::new(

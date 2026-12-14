@@ -6,13 +6,14 @@
 //!   width), `H` head size, `V` vocabulary.
 //!
 //! Bottom up: `Head` (one causal attention head) -> `MultiHeadAttention`
-//! -> `Mlp` -> `Block` (pre-norm, residual) -> `Gpt` (embeddings, N blocks,
-//! final norm, output projection). Everything is sized by one `Config`.
+//! -> `Mlp` -> `Block` (pre-norm, residual, ReZero) -> `Gpt` (embeddings, N
+//! blocks, final norm, output projection). Everything is sized by one
+//! `Config`.
 
 use candle_core::{Device, IndexOp, Result, Tensor};
 use candle_nn::{
-    Embedding, Init, LayerNorm, Linear, Module, VarBuilder, layer_norm, linear, linear_no_bias,
-    ops::softmax_last_dim,
+    Embedding, Init, LayerNorm, Linear, Module, VarBuilder, embedding, layer_norm, linear,
+    linear_no_bias, ops::softmax_last_dim,
 };
 
 use crate::lm::{LanguageModel, Mode};
@@ -109,25 +110,9 @@ impl Config {
     }
 }
 
-/// The std GPT-2 draws its weights from.
-pub const GPT2_STD: f64 = 0.02;
-
-/// How the weights are drawn when a model is built (design.md D7).
-///
-/// Not part of [`Config`]: it decides the starting point of training, not
-/// the shape of the weights, and a trained checkpoint does not care how its
-/// weights started.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WeightInit {
-    /// What the first M4 runs used: candle's defaults for the linear
-    /// layers (std √(2 / fan_in), biases uniform), residual projections
-    /// scaled by 1/√(2N), the embeddings at `embedding_std`, `w_out` at 0.02.
-    /// The pieces come from different conventions.
-    Mixed { embedding_std: f64 },
-    /// GPT-2's scheme throughout: every weight N(0, 0.02²), every bias 0,
-    /// residual projections 0.02/√(2N). One scale for the whole model.
-    Gpt2,
-}
+/// `w_out`'s std (design.md D7). Deliberately small, for a reason unrelated
+/// to the residual stream: see [`Gpt::new`].
+pub const OUTPUT_STD: f64 = 0.02;
 
 /// One head of self-attention.
 ///
@@ -160,19 +145,21 @@ pub struct Head {
 
 impl Head {
     /// Three bias-free projections `C -> H`, as in GPT-2, plus the causal
-    /// mask for contexts up to `block_size` tokens.
+    /// mask for contexts up to `block_size` tokens. Kaiming throughout
+    /// (candle's own default for `linear_no_bias`): with ReZero (`Block`)
+    /// every branch starts at zero contribution regardless of its internal
+    /// scale, so there is no init scale to tune here (design.md D7).
     pub fn new(
         n_embd: usize,
         head_size: usize,
         block_size: usize,
         dropout: f32,
-        init: WeightInit,
         vb: VarBuilder,
     ) -> Result<Self> {
         Ok(Head {
-            key: dense(n_embd, head_size, false, init, vb.pp("key"))?,
-            query: dense(n_embd, head_size, false, init, vb.pp("query"))?,
-            value: dense(n_embd, head_size, false, init, vb.pp("value"))?,
+            key: linear_no_bias(n_embd, head_size, vb.pp("key"))?,
+            query: linear_no_bias(n_embd, head_size, vb.pp("query"))?,
+            value: linear_no_bias(n_embd, head_size, vb.pp("value"))?,
             head_size,
             mask: causal_mask(block_size, vb.device())?,
             dropout,
@@ -282,7 +269,7 @@ pub struct MultiHeadAttention {
 }
 
 impl MultiHeadAttention {
-    pub fn new(cfg: &Config, init: WeightInit, vb: VarBuilder) -> Result<Self> {
+    pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
         cfg.validate()?;
         let mut heads = Vec::with_capacity(cfg.n_head);
         for i in 0..cfg.n_head {
@@ -294,14 +281,13 @@ impl MultiHeadAttention {
                 cfg.head_size(),
                 cfg.block_size,
                 cfg.dropout,
-                init,
                 vb.pp(format!("head{i}")),
             )?;
             heads.push(head);
         }
         Ok(MultiHeadAttention {
             heads,
-            proj: residual_proj(cfg.n_embd, cfg.n_embd, cfg.n_layer, init, vb.pp("proj"))?,
+            proj: linear(cfg.n_embd, cfg.n_embd, vb.pp("proj"))?,
             dropout: cfg.dropout,
         })
     }
@@ -342,11 +328,11 @@ pub struct Mlp {
 }
 
 impl Mlp {
-    pub fn new(cfg: &Config, init: WeightInit, vb: VarBuilder) -> Result<Self> {
+    pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
         let c = cfg.n_embd;
         Ok(Mlp {
-            fc: dense(c, 4 * c, true, init, vb.pp("fc"))?,
-            proj: residual_proj(4 * c, c, cfg.n_layer, init, vb.pp("proj"))?,
+            fc: linear(c, 4 * c, vb.pp("fc"))?,
+            proj: linear(4 * c, c, vb.pp("proj"))?,
             dropout: cfg.dropout,
         })
     }
@@ -388,6 +374,24 @@ impl Mlp {
 /// The consequence: the stream itself is never normalised and grows with
 /// every block. The model therefore needs one final LayerNorm, `ln_f`, after
 /// the last block and before the output projection (step 5).
+///
+/// **ReZero** (design.md D7). Each branch is scaled by a learned scalar,
+/// `alpha_attn` / `alpha_mlp`, started at exactly 0:
+///
+/// ```text
+/// x = x + alpha_attn * attn(ln1(x))
+/// x = x + alpha_mlp  * mlp(ln2(x))
+/// ```
+///
+/// At init every block is therefore the exact identity, whatever scale its
+/// internal weights start at — a 4-layer and a 0-layer model give bit-
+/// identical logits before a single training step. This is what the old
+/// `1/√(2N)` scaling on the residual projections was reaching for (keep the
+/// stream from being overwritten at init) without actually achieving it:
+/// that factor only shrank the branch, it never zeroed it, so it still
+/// depended on the embedding scale matching it (history/m4-transformer.md).
+/// ReZero makes the two independent, so plain Kaiming is safe everywhere
+/// and training decides how much each branch should contribute.
 pub struct Block {
     /// Two separate LayerNorms, two separate sets of γ and β. Calling one
     /// LayerNorm twice would share them between the attention and MLP
@@ -396,15 +400,21 @@ pub struct Block {
     attn: MultiHeadAttention,
     ln2: LayerNorm,
     mlp: Mlp,
+    /// Scalar, shape [1]: broadcasts over [B, T, C]. A `Var`, so the
+    /// optimiser moves it like any other weight.
+    alpha_attn: Tensor,
+    alpha_mlp: Tensor,
 }
 
 impl Block {
-    pub fn new(cfg: &Config, init: WeightInit, vb: VarBuilder) -> Result<Self> {
+    pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
         Ok(Block {
             ln1: layer_norm(cfg.n_embd, 1e-5, vb.pp("ln1"))?,
-            attn: MultiHeadAttention::new(cfg, init, vb.pp("attn"))?,
+            attn: MultiHeadAttention::new(cfg, vb.pp("attn"))?,
             ln2: layer_norm(cfg.n_embd, 1e-5, vb.pp("ln2"))?,
-            mlp: Mlp::new(cfg, init, vb.pp("mlp"))?,
+            mlp: Mlp::new(cfg, vb.pp("mlp"))?,
+            alpha_attn: vb.get_with_hints(1, "alpha_attn", Init::Const(0.0))?,
+            alpha_mlp: vb.get_with_hints(1, "alpha_mlp", Init::Const(0.0))?,
         })
     }
 
@@ -412,11 +422,11 @@ impl Block {
     pub fn forward(&self, x: &Tensor, mode: Mode) -> Result<Tensor> {
         // Communicate: positions read from each other.
         let a = self.attn.forward(&self.ln1.forward(x)?, mode)?; // [B, T, C]
-        let x = (x + a)?; // [B, T, C]
+        let x = (x + a.broadcast_mul(&self.alpha_attn)?)?; // [B, T, C]
 
         // Compute: each position processes what it read, on its own.
         let m = self.mlp.forward(&self.ln2.forward(&x)?, mode)?; // [B, T, C]
-        x + m // [B, T, C]
+        x + m.broadcast_mul(&self.alpha_mlp)? // [B, T, C]
     }
 }
 
@@ -449,59 +459,38 @@ pub struct Gpt {
 }
 
 impl Gpt {
-    /// Init used by [`Gpt::new`]. Stays until the C = 256 comparison
-    /// decides D7: replaced only by an effect larger than twice the
-    /// run-to-run noise.
-    pub const DEFAULT_INIT: WeightInit = WeightInit::Mixed {
-        embedding_std: GPT2_STD,
-    };
-
+    /// Kaiming throughout (candle's own defaults for `linear` and
+    /// `embedding`), plus one deliberate exception: `w_out` (below). ReZero
+    /// in `Block` is what makes this safe — see its doc comment.
     pub fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
-        Self::with_init(cfg, Self::DEFAULT_INIT, vb)
-    }
-
-    /// As [`Gpt::new`], with the weight init chosen by the caller. Exists
-    /// for the init experiments.
-    pub fn with_init(cfg: &Config, init: WeightInit, vb: VarBuilder) -> Result<Self> {
         cfg.validate()?;
         let mut blocks = Vec::with_capacity(cfg.n_layer);
         for i in 0..cfg.n_layer {
-            blocks.push(Block::new(cfg, init, vb.pp(format!("block{i}")))?);
+            blocks.push(Block::new(cfg, vb.pp(format!("block{i}")))?);
         }
-        let embedding_std = match init {
-            WeightInit::Mixed { embedding_std } => embedding_std,
-            WeightInit::Gpt2 => GPT2_STD,
-        };
 
-        // w_out starts small (std 0.02, as GPT-2) under both schemes. ln_f hands it unit-variance
-        // vectors, so each logit is a sum of C terms with variance 0.02²:
-        // logits ~ N(0, C·0.0004), about 0.05 at C = 128. Nearly equal logits
-        // mean a nearly uniform prediction, and a step-0 loss of about
-        // ln(V). With candle's default init the logit variance would be ~2
-        // and the loss would start near ln(V) + 1.
+        // w_out starts small (std 0.02, as GPT-2), unlike every other
+        // weight here. ln_f hands it unit-variance vectors, so each logit is
+        // a sum of C terms with variance 0.02²: logits ~ N(0, C·0.0004),
+        // about 0.05 at C = 128. Nearly equal logits mean a nearly uniform
+        // prediction, and a step-0 loss of about ln(V). With candle's
+        // default init the logit variance would be ~2 and the loss would
+        // start near ln(V) + 1. Unrelated to the residual-stream question
+        // that ReZero settles: this is about the *output* distribution, not
+        // about one branch overwriting another.
         let w_out = vb.get_with_hints(
             (cfg.vocab_size, cfg.n_embd),
             "w_out.weight",
             Init::Randn {
                 mean: 0.0,
-                stdev: GPT2_STD,
+                stdev: OUTPUT_STD,
             },
         )?;
 
         Ok(Gpt {
             cfg: *cfg,
-            tok_emb: embedding_with_std(
-                cfg.vocab_size,
-                cfg.n_embd,
-                embedding_std,
-                vb.pp("tok_emb"),
-            )?,
-            pos_emb: embedding_with_std(
-                cfg.block_size,
-                cfg.n_embd,
-                embedding_std,
-                vb.pp("pos_emb"),
-            )?,
+            tok_emb: embedding(cfg.vocab_size, cfg.n_embd, vb.pp("tok_emb"))?,
+            pos_emb: embedding(cfg.block_size, cfg.n_embd, vb.pp("pos_emb"))?,
             blocks,
             ln_f: layer_norm(cfg.n_embd, 1e-5, vb.pp("ln_f"))?,
             w_out: Linear::new(w_out, None),
@@ -545,98 +534,6 @@ impl LanguageModel for Gpt {
     fn block_size(&self) -> usize {
         self.cfg.block_size
     }
-}
-
-/// The output projection of a residual branch (`attn.proj`, `mlp.proj`),
-/// initialised smaller than a normal layer.
-///
-/// Every block adds two branches to the same stream, so at initialisation
-/// the stream's variance grows with each of the 2N additions. GPT-2
-/// counteracts this by scaling the init std of exactly these projections by
-/// 1/√(2N). The base std is the scheme's normal one: √(2 / fan_in) under
-/// `Mixed`, 0.02 under `Gpt2`. Bias starts at 0 under both.
-///
-/// Barely matters at N = 4; at N = 12 it does. Cheap to have from the start.
-fn residual_proj(
-    in_dim: usize,
-    out_dim: usize,
-    n_layer: usize,
-    init: WeightInit,
-    vb: VarBuilder,
-) -> Result<Linear> {
-    let base = match init {
-        WeightInit::Mixed { .. } => (2.0 / in_dim as f64).sqrt(),
-        WeightInit::Gpt2 => GPT2_STD,
-    };
-    let std = base / (2.0 * n_layer as f64).sqrt();
-    let weight = vb.get_with_hints(
-        (out_dim, in_dim),
-        "weight",
-        Init::Randn {
-            mean: 0.0,
-            stdev: std,
-        },
-    )?;
-    let bias = vb.get_with_hints(out_dim, "bias", Init::Const(0.0))?;
-    Ok(Linear::new(weight, Some(bias)))
-}
-
-/// An ordinary linear layer `in -> out`, drawn according to `init`.
-///
-/// `Mixed` keeps candle's own defaults, so the first M4 runs stay
-/// reproducible in distribution: weights std √(2 / fan_in), bias uniform in
-/// ±1/√fan_in. `Gpt2` draws the weights from N(0, 0.02²) and starts the bias
-/// at 0. At C = 128 the two differ by a factor of 6 in the weights' std
-/// (0.125 against 0.02), at C = 256 by 4.4.
-fn dense(
-    in_dim: usize,
-    out_dim: usize,
-    bias: bool,
-    init: WeightInit,
-    vb: VarBuilder,
-) -> Result<Linear> {
-    match init {
-        WeightInit::Mixed { .. } if bias => linear(in_dim, out_dim, vb),
-        WeightInit::Mixed { .. } => linear_no_bias(in_dim, out_dim, vb),
-        WeightInit::Gpt2 => {
-            let weight = vb.get_with_hints(
-                (out_dim, in_dim),
-                "weight",
-                Init::Randn {
-                    mean: 0.0,
-                    stdev: GPT2_STD,
-                },
-            )?;
-            let bias = if bias {
-                Some(vb.get_with_hints(out_dim, "bias", Init::Const(0.0))?)
-            } else {
-                None
-            };
-            Ok(Linear::new(weight, bias))
-        }
-    }
-}
-
-/// An embedding table `[rows, C]` initialised from N(0, std²).
-///
-/// Under test (M4 sweep): candle's `embedding` uses std 1, GPT-2 uses 0.02.
-/// The hypothesis is about the ratio σ/η. An Adam step is about η in size
-/// whatever the gradient's magnitude, so overwriting starting noise of
-/// amplitude σ takes on the order of σ/η steps: ~1000 at σ = 1, η = 1e-3.
-/// (LayerNorm's 1/σ gradient scaling does not matter here: Adam divides a
-/// uniform gradient scale back out.) Std 1 does memorise a single batch
-/// faster, since random vectors of amplitude 1 are already well separated,
-/// but that separation comes from noise, not data.
-fn embedding_with_std(rows: usize, n_embd: usize, std: f64, vb: VarBuilder) -> Result<Embedding> {
-    let weight = vb.get_with_hints(
-        (rows, n_embd),
-        "weight",
-        Init::Randn {
-            mean: 0.0,
-            stdev: std,
-        },
-    )?;
-    Ok(Embedding::new(weight, n_embd))
 }
 
 /// Dropout, explicitly: in `Mode::Train` each entry is zeroed with
@@ -695,10 +592,7 @@ mod tests {
     fn head() -> (Head, VarMap) {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        (
-            Head::new(C, H, BLOCK, 0.0, Gpt::DEFAULT_INIT, vb).unwrap(),
-            varmap,
-        )
+        (Head::new(C, H, BLOCK, 0.0, vb).unwrap(), varmap)
     }
 
     #[test]
@@ -916,7 +810,7 @@ mod tests {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
         (
-            MultiHeadAttention::new(&small_cfg(), Gpt::DEFAULT_INIT, vb).unwrap(),
+            MultiHeadAttention::new(&small_cfg(), vb).unwrap(),
             varmap,
         )
     }
@@ -959,10 +853,7 @@ mod tests {
     fn mlp() -> (Mlp, VarMap) {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        (
-            Mlp::new(&small_cfg(), Gpt::DEFAULT_INIT, vb).unwrap(),
-            varmap,
-        )
+        (Mlp::new(&small_cfg(), vb).unwrap(), varmap)
     }
 
     #[test]
@@ -1006,10 +897,7 @@ mod tests {
     fn block() -> (Block, VarMap) {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        (
-            Block::new(&small_cfg(), Gpt::DEFAULT_INIT, vb).unwrap(),
-            varmap,
-        )
+        (Block::new(&small_cfg(), vb).unwrap(), varmap)
     }
 
     #[test]
@@ -1038,10 +926,10 @@ mod tests {
 
     #[test]
     fn ln1_and_ln2_have_their_own_parameters() {
-        // attention 4*3 + 2, MLP 4, and 2 LayerNorms with γ and β each: 22.
-        // One LayerNorm used twice would give 20, and train anyway.
+        // attention 4*3 + 2, MLP 4, 2 LayerNorms with γ and β each, and the
+        // 2 ReZero scalars: 24. One LayerNorm used twice would give 22.
         let (_block, varmap) = block();
-        assert_eq!(varmap.all_vars().len(), (4 * 3 + 2) + 4 + 2 * 2);
+        assert_eq!(varmap.all_vars().len(), (4 * 3 + 2) + 4 + 2 * 2 + 2);
     }
 
     /// Sample standard deviation of all entries of a tensor.
@@ -1053,33 +941,18 @@ mod tests {
     }
 
     #[test]
-    fn residual_projections_start_scaled_by_one_over_sqrt_2n() {
-        // N = 8, so the factor is 1/√16 = 1/4. Compared with a plain layer
-        // of the same shape, whose std is √(2 / fan_in).
-        let cfg = Config {
-            n_layer: 8,
-            ..small_cfg()
-        };
-        let varmap = VarMap::new();
-        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        let block = Block::new(&cfg, Gpt::DEFAULT_INIT, vb).unwrap();
+    fn rezero_scalars_start_at_zero_and_make_the_block_the_identity() {
+        // design.md D7: no residual-projection scaling anymore. A fresh
+        // block must add exactly 0 to its input, whatever its internal
+        // weights are, because alpha_attn and alpha_mlp start at 0.
+        let (block, _vm) = block();
+        assert_eq!(std_of(&block.alpha_attn), 0.0);
+        assert_eq!(block.alpha_attn.to_vec1::<f32>().unwrap(), vec![0.0]);
+        assert_eq!(block.alpha_mlp.to_vec1::<f32>().unwrap(), vec![0.0]);
 
-        let cases = [
-            ("attn.proj", block.attn.proj.weight(), C),
-            ("mlp.proj", block.mlp.proj.weight(), 4 * C),
-        ];
-        for (name, w, fan_in) in cases {
-            let expected = (2.0 / fan_in as f64).sqrt() / 4.0;
-            let got = std_of(w);
-            // 256 or 1024 samples: the estimate is good to a few percent.
-            assert!(
-                (got / expected - 1.0).abs() < 0.2,
-                "{name}: std {got:.4}, expected {expected:.4}"
-            );
-        }
-        // And the biases start at exactly 0.
-        let bias = block.mlp.proj.bias().unwrap();
-        assert_eq!(std_of(bias), 0.0);
+        let x = random_input(2, 5); // [B, T, C]
+        let out = block.forward(&x, Mode::Eval).unwrap();
+        assert_eq!(max_diff(&x, &out), 0.0, "a fresh block is not the identity");
     }
 
     // Gpt
@@ -1148,8 +1021,9 @@ mod tests {
         // The step-0 check. w_out's small init makes the logits nearly equal,
         // so the prediction is nearly uniform and the loss nearly ln(V). If
         // this is clearly off, the init or ln_f is wrong, and that is far
-        // easier to find now than after training.
-        // Under both init schemes: w_out is 0.02 in each.
+        // easier to find now than after training. ReZero makes this exact
+        // rather than approximate for any n_layer: the blocks contribute
+        // nothing at all at init, so this is really a test of `w_out` alone.
         let vocab = 64;
         let cfg = Config {
             vocab_size: vocab,
@@ -1163,91 +1037,34 @@ mod tests {
         );
         let ln_v = uniform_baseline(vocab);
 
-        for init in [Gpt::DEFAULT_INIT, WeightInit::Gpt2] {
-            let varmap = VarMap::new();
-            let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-            let gpt = Gpt::with_init(&cfg, init, vb).unwrap();
-            let loss = estimate_loss(
-                &gpt,
-                &data,
-                Split::Train,
-                5,
-                BatchShape {
-                    batch: 16,
-                    block: BLOCK,
-                },
-                &mut Rng::new(7),
-                &Device::Cpu,
-            )
-            .unwrap();
-            assert!(
-                (loss - ln_v).abs() < 0.1,
-                "{init:?}: step-0 loss {loss:.4}, ln V = {ln_v:.4}"
-            );
-        }
+        let (gpt, _vm) = gpt(&cfg);
+        let loss = estimate_loss(
+            &gpt,
+            &data,
+            Split::Train,
+            5,
+            BatchShape {
+                batch: 16,
+                block: BLOCK,
+            },
+            &mut Rng::new(7),
+            &Device::Cpu,
+        )
+        .unwrap();
+        assert!(
+            (loss - ln_v).abs() < 0.1,
+            "step-0 loss {loss:.4}, ln V = {ln_v:.4}"
+        );
     }
 
     #[test]
-    fn gpt2_init_uses_one_scale_throughout() {
-        // Every weight std 0.02, residual projections 0.02/√(2N), every
-        // linear bias exactly 0. LayerNorms are skipped: they start at
-        // γ = 1, β = 0 under both schemes.
-        //
-        // C = 64 so even the smallest tensor (a head's [16, 64] key) has
-        // 1024 entries: the std estimate is good to about 2%, and the
-        // tolerance of 15% cannot flake. Under Mixed the attention and
-        // fc weights would be at √(2/64) = 0.18, nine times too large.
-        let cfg = Config {
-            vocab_size: 50,
-            block_size: 16,
-            n_embd: 64,
-            n_head: 4,
-            n_layer: 2,
-            dropout: 0.0,
-        };
-        let varmap = VarMap::new();
-        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
-        let _gpt = Gpt::with_init(&cfg, WeightInit::Gpt2, vb).unwrap();
-
-        let residual = GPT2_STD / (2.0 * cfg.n_layer as f64).sqrt(); // 0.02 / 2
-        let vars = varmap.data().lock().unwrap();
-        let mut checked = 0;
-        for (name, var) in vars.iter() {
-            if name.contains("ln") {
-                continue;
-            }
-            let got = std_of(var.as_tensor());
-            if name.ends_with(".bias") {
-                let max = var.as_tensor().abs().unwrap().max_all().unwrap();
-                let max = max.to_scalar::<f32>().unwrap();
-                assert_eq!(max, 0.0, "{name}: bias does not start at 0");
-            } else {
-                let expected = if name.ends_with("proj.weight") {
-                    residual
-                } else {
-                    GPT2_STD
-                };
-                assert!(
-                    (got / expected - 1.0).abs() < 0.15,
-                    "{name}: std {got:.4}, expected {expected:.4}"
-                );
-            }
-            checked += 1;
-        }
-        // Per block: 4 heads x 3 + attn.proj (w, b) + fc (w, b) + mlp.proj
-        // (w, b) = 18; two blocks, plus tok_emb, pos_emb, w_out.
-        assert_eq!(checked, 2 * 18 + 3);
-    }
-
-    #[test]
-    fn blocks_with_zeroed_branches_are_the_identity() {
-        // The residual wiring test. A 4-block model contains the 0-block
-        // model as a special case: zero every branch's output projection and
-        // each block adds exactly 0 to the stream. Both models are built
-        // over one VarMap, so they share tok_emb, pos_emb, ln_f and w_out
-        // by name. The logits must then be identical, bit for bit: x + 0 is
-        // exactly x. A block that *replaced* the stream anywhere
-        // (x = attn(ln1(x))) would fail this.
+    fn deep_and_shallow_models_are_bit_identical_at_init() {
+        // The residual wiring test, in its ReZero form: unlike the old
+        // 1/√(2N) scaling, no manual zeroing is needed to see a 4-block
+        // model collapse to the 0-block one. Both are built over one VarMap,
+        // so they share tok_emb, pos_emb, ln_f and w_out by name; the only
+        // difference is the (inert) blocks. A block that *replaced* the
+        // stream anywhere (x = attn(ln1(x))) would fail this immediately.
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
         let deep = Gpt::new(
@@ -1268,26 +1085,11 @@ mod tests {
         .unwrap();
 
         let x = ids(&[1, 2, 3, 4, 5]);
-        let before = max_diff(
+        let diff = max_diff(
             &deep.forward(&x, Mode::Eval).unwrap(),
             &shallow.forward(&x, Mode::Eval).unwrap(),
         );
-        assert!(before > 1e-6, "the blocks do nothing even before zeroing");
-
-        let mut zeroed = 0;
-        for (name, var) in varmap.data().lock().unwrap().iter() {
-            if name.contains(".proj.") {
-                var.set(&var.as_tensor().zeros_like().unwrap()).unwrap();
-                zeroed += 1;
-            }
-        }
-        assert_eq!(zeroed, 4 * 2 * 2, "attn.proj and mlp.proj, weight and bias");
-
-        let after = max_diff(
-            &deep.forward(&x, Mode::Eval).unwrap(),
-            &shallow.forward(&x, Mode::Eval).unwrap(),
-        );
-        assert_eq!(after, 0.0, "zeroed blocks still change the logits");
+        assert_eq!(diff, 0.0, "the blocks already change the logits at init");
     }
 
     #[test]
@@ -1474,5 +1276,47 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(sample(&plain), sample(&dropped), "generate runs in Train");
+    }
+
+    #[test]
+    fn debug_rezero_alpha_after_training() {
+        let cfg = Config {
+            vocab_size: 3,
+            n_layer: 2,
+            ..small_cfg()
+        };
+        let tokens: Vec<u32> = (0..4000).map(|i| [0, 1, 0, 2][i % 4]).collect();
+        let data = Dataset::new(tokens, cfg.vocab_size, 0.1);
+        let shape = BatchShape {
+            batch: 16,
+            block: BLOCK,
+        };
+        let (gpt, varmap) = gpt(&cfg);
+        let mut opt = AdamW::new(
+            varmap.all_vars(),
+            ParamsAdamW {
+                lr: 0.03,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut rng = Rng::new(3);
+        for step in 0..600 {
+            let (x, y) = data
+                .batch(Split::Train, shape, &mut rng, &Device::Cpu)
+                .unwrap();
+            let loss = gpt.loss(&x, &y, Mode::Train).unwrap();
+            opt.backward_step(&loss).unwrap();
+            if step % 100 == 0 {
+                for (name, var) in varmap.data().lock().unwrap().iter() {
+                    if name.contains("alpha") {
+                        println!(
+                            "step {step}: {name} = {:?}",
+                            var.as_tensor().to_vec1::<f32>().unwrap()
+                        );
+                    }
+                }
+            }
+        }
     }
 }

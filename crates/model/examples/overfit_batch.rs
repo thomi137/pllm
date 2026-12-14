@@ -22,7 +22,9 @@ fn main() -> candle_core::Result<()> {
     let lr: f64 = args.get(2).map_or(1e-3, |s| s.parse().expect("lr"));
     let corpus_path = args
         .get(3)
-        .map_or("data/deu_news_2025_100K-sentences.txt", |s| s.as_str());
+        .map_or("data/deu-ch_newscrawl_2012_1M-sentences.txt", |s| {
+            s.as_str()
+        });
     let merges_path = args.get(4).map_or("out/bpe-de.txt", |s| s.as_str());
 
     let device = Device::Cpu;

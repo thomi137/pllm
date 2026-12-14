@@ -1,9 +1,9 @@
 // The toy task from `gpt_learns_what_a_bigram_cannot`, run many times, to
 // see the *distribution* of outcomes rather than one draw.
 //
-//   cargo run --release -p pllm-model --example toy_context -- [lr] [init] [runs] [steps]
+//   cargo run --release -p pllm-model --example toy_context -- [lr] [runs] [steps]
 //
-// Arguments: [lr=0.03] [init=mixed|gpt2] [runs=20] [steps=600]
+// Arguments: [lr=0.03] [runs=20] [steps=600]
 //
 // The corpus repeats 0 1 0 2. A bigram cannot tell which of 1 or 2 follows a
 // 0 (floor 0.5·ln 2 = 0.347); a model using the token before the 0 can
@@ -15,18 +15,13 @@
 use candle_core::{DType, Device};
 use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarBuilder, VarMap};
 use pllm_model::data::{BatchShape, Dataset, Rng, Split};
-use pllm_model::{Config, Gpt, LanguageModel, Mode, WeightInit, estimate_loss};
+use pllm_model::{Config, Gpt, LanguageModel, Mode, estimate_loss};
 
 fn main() -> candle_core::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let lr: f64 = args.get(1).map_or(0.03, |s| s.parse().expect("lr"));
-    let init = match args.get(2).map_or("mixed", |s| s.as_str()) {
-        "gpt2" => WeightInit::Gpt2,
-        "mixed" => Gpt::DEFAULT_INIT,
-        other => panic!("init: `mixed` or `gpt2`, not {other}"),
-    };
-    let runs: usize = args.get(3).map_or(20, |s| s.parse().expect("runs"));
-    let steps: usize = args.get(4).map_or(600, |s| s.parse().expect("steps"));
+    let runs: usize = args.get(2).map_or(20, |s| s.parse().expect("runs"));
+    let steps: usize = args.get(3).map_or(600, |s| s.parse().expect("steps"));
 
     // The test's config: C = 16 over 4 heads, 2 layers, T = 6.
     let cfg = Config {
@@ -49,7 +44,7 @@ fn main() -> candle_core::Result<()> {
     for _ in 0..runs {
         let varmap = VarMap::new();
         let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
-        let model = Gpt::with_init(&cfg, init, vb)?;
+        let model = Gpt::new(&cfg, vb)?;
         let mut opt = AdamW::new(
             varmap.all_vars(),
             ParamsAdamW {
@@ -79,7 +74,7 @@ fn main() -> candle_core::Result<()> {
     let below_bound = vals.iter().filter(|&&v| v < 0.25).count();
     let below_bigram = vals.iter().filter(|&&v| v < 0.5 * 2f64.ln()).count();
     let list: Vec<String> = vals.iter().map(|v| format!("{v:.3}")).collect();
-    println!("lr {lr}, {init:?}, {steps} steps, {runs} runs");
+    println!("lr {lr}, {steps} steps, {runs} runs");
     println!("  val    : {}", list.join(" "));
     println!(
         "  median {median:.3}, < 0.25: {below_bound}/{runs}, < bigram floor 0.347: {below_bigram}/{runs}"
