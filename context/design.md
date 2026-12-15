@@ -167,9 +167,14 @@ turns out large. Measured noise so far: 0.013–0.014 nats at 250–500 steps.
 
 ## D7 — Weight initialisation: Kaiming + ReZero
 
-**Status:** in the code since `379b264`; to be confirmed by the first runs
-on the fixed gradient path
-([history/m4-transformer.md](history/m4-transformer.md)).
+**Status:** in the code since `379b264`. **Confirmed as viable; alternatives
+never compared on correct code.** The first runs on the fixed gradient path
+(2026-12-15) train cleanly: step 0 at ln V + 0.04, the 4-layer model equal
+to the 0-layer one at step 0, val 3.953 after 1500 steps, Δ_blocks = 0.60
+([history/m4-transformer.md](history/m4-transformer.md#results-2026-12-15)).
+That shows the scheme works. It does not show it is the best choice. The
+sweep meant to compare inits measured a frozen model (D8), and no
+alternative has been run since the fix.
 
 **Decision.** Kaiming everywhere (candle's defaults for `linear` and
 `embedding`). Each residual branch is scaled by a learned scalar, started at

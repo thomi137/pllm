@@ -1,11 +1,11 @@
 # M4 — Transformer
 
-**Dates:** 2026-12-10 to (in progress)
+**Dates:** 2026-12-10 to 2026-12-15
 **Crate:** `crates/model` (`pllm-model`)
 **Branch:** `feature/transformer` (pushed; master gets it when M4 is done)
-**Status:** model built and tested; gradient bug found and fixed
-(2026-12-14, see [The gradient bug](#the-gradient-bug-2026-12-14)); first
-runs on the fixed code in progress.
+**Status:** done. Val 3.953 against the bigram's 4.58, and Δ_blocks = 0.60
+([Results](#results-2026-12-15)). Gradient bug found and fixed on 2026-12-14
+([The gradient bug](#the-gradient-bug-2026-12-14)).
 
 > **Every training result before 2026-12-14 in this file was measured on a
 > model in which only `w_out` trained.** candle's fused LayerNorm and
@@ -155,6 +155,16 @@ Why does the direct path stall at ~5.55? Two candidates, tested at lr 3e-3,
   So "11% rank is too little" holds for this corpus's bigram matrix through a
   direct path, not as a general statement about context models. Whether the
   full model hits the same limit is a separate question.
+
+> **Status after the fix (2026-12-15): suspected, not shown.** The
+> `n_layer = 0` rows above were measured on the broken code: the embeddings
+> sat below `ln_f` and never trained, so "C is the lever" measured random
+> features of width C, not a trained rank-C path. Only the bigram rows (no
+> LayerNorm) are valid. On the fixed code the 0-layer path at C = 256
+> reaches 4.552 in 1500 steps (lr 1e-3), level with the M3 bigram at the
+> same step count (4.56 at lr 0.05). At this scale a rank-256 path shows no
+> visible limit. The softmax bottleneck is real as a theorem. Whether it
+> binds here has not been measured on working code.
 
 ## Final batch at C = 256 (2026-12-13)
 
@@ -312,6 +322,49 @@ floor" to a median of 0.059–0.067 for every init (39/40 runs at 0.061, lr
 3e-3, 600 steps). lr 0.03 became unstable. The toy numbers on the ReZero
 code are not yet measured.
 
+### The general rule: candle's fused ops can drop the gradient
+
+The bug was not three unlucky functions. It is a **property of candle**: a
+fused operation may be implemented through `apply_op*_no_bwd`. That gives a
+correct forward value and records no backward pass. There is no error, no
+warning and no difference in the type, so the graph simply ends there. The
+three cases met in M4 are three instances of it:
+
+1. `candle_nn::ops::softmax_last_dim`: W_Q and W_K never train.
+2. `candle_nn::ops::layer_norm`: γ, β and everything below the norm never
+   train.
+3. The `candle_nn::LayerNorm` *module*. Its `forward` calls `ops::layer_norm`
+   when the input is contiguous and the norm has a bias, and otherwise falls
+   back to plain tensor ops, which do have a backward pass. So whether
+   gradients flow depends on the **memory layout of the input**, which is
+   invisible at the call site. The same holds for `RmsNorm`.
+
+Every `_no_bwd` call site in candle-nn 0.10.2 (checked against the source on
+2026-12-15):
+
+| function | file |
+|---|---|
+| `ops::softmax_last_dim` | `ops.rs` |
+| `ops::rms_norm` (and `RmsNorm::forward` on contiguous input) | `ops.rs`, `layer_norm.rs` |
+| `ops::layer_norm` (and `LayerNorm::forward` on contiguous input) | `ops.rs`, `layer_norm.rs` |
+| `ops::sdpa` (fused scaled dot-product attention) | `ops.rs` |
+| `rotary_emb::rope_i`, `rope`, `rope_thd` | `rotary_emb.rs` |
+
+What is used here and *does* have a backward pass: GELU (a candle-core unary
+op), cross-entropy (`log_softmax` and `nll`, both plain tensor ops), the
+generic `ops::softmax(xs, dim)`, `Embedding`, `Linear`, and matmul.
+
+**The consequence for the rest of the project:**
+
+- Check every fused candle op for `_no_bwd` in its source **before** it goes
+  into the model. The table above is the list to beat for 0.10.2. Re-check it
+  after any candle upgrade.
+- `two_steps_move_every_parameter` is the safety net underneath. It catches
+  all three cases above without knowing about any of them, because it asks
+  the only question that matters: did every Var move? Any new parameter must
+  be covered by it, which happens automatically as long as it lives in the
+  model's `VarMap`.
+
 ## Speed on the fixed code (2026-12-15)
 
 Laptop: 2019 MacBook Pro, i9-9880H (8 cores, AVX2, 16 MB L3). C = 256,
@@ -371,4 +424,120 @@ and the GPU questions are then moot for M4. If Δ_blocks is still about 0,
 the next arguments to test are T = 128 (on the Ryzen) and more data, which
 would need intent.md's "few MB" constraint revisited first.
 
-Results: pending.
+**Interim (2026-12-15), n_layer = 4:** val **4.79 at step 250**. The log is
+on the machine that ran it, not yet in `out/` here.
+
+| C = 256, N = 4 | steps | val |
+|---|---|---|
+| broken gradient (only `w_out` trains) | 3000 | 5.406 |
+| fixed | **250** | **4.79** |
+
+0.6 nats better in a twelfth of the steps. The bigram's converged 4.58 is
+still ahead, and the n_layer = 0 run is still pending, so Δ_blocks is not
+known yet. It is the first time in M4 that the model looks like it is
+training.
+
+### Results (2026-12-15)
+
+Both runs re-done in full on the Ryzen (AMD Ryzen 7 PRO 250, 8 cores),
+since the original logs were on another machine. The corpus was downloaded
+again and the merge table retrained (900 merges, `out/bpe-de.txt`, 202 s).
+Same corpus size (4,164,717 tokens), vocab (1156) and unigram baseline
+(6.1959) as in M3, so the numbers compare.
+
+| step | L4 train | L4 val | L0 train | L0 val | Δ_blocks (val) |
+|---|---|---|---|---|---|
+| 0 | 7.091 | 7.096 | 7.084 | 7.078 | — |
+| 250 | 4.623 | 4.782 | 4.982 | 5.195 | 0.41 |
+| 500 | 4.423 | 4.559 | 4.616 | 4.818 | 0.26 |
+| 750 | 4.281 | 4.508 | 4.479 | 4.737 | 0.23 |
+| 1000 | 4.056 | 4.264 | 4.406 | 4.643 | 0.38 |
+| 1250 | 3.866 | 4.091 | 4.367 | 4.596 | 0.50 |
+| 1500 | 3.722 | **3.953** | 4.359 | **4.552** | **0.60** |
+
+| | params | s/step | total |
+|---|---|---|---|
+| n_layer = 4 | 3,764,744 | 2.19 | 3456 s |
+| n_layer = 0 | 608,768 | 0.157 | 250 s |
+
+**Stop rule: met.** Δ_blocks = 0.60 at step 1500, six times the 0.1
+threshold, and still growing. One run each. The pooled noise measured
+earlier (0.013–0.014, D6) is forty times smaller. It was measured on the
+frozen model, so it is a guide only, but the result would survive noise ten
+times larger. No replicate is needed.
+Attention has proved its point at this scale. The larger corpus and the GPU
+questions are moot for M4.
+
+**Against the bigram:** val 3.953 against 4.58 is 0.63 nats below M3. The
+bigram settles at 4.56–4.58 from step 1500 (lr 0.05) and stays there; the
+transformer passed it at step 500.
+
+Three things to read off this:
+
+- **The counting model saturates; the transformer does not.** Δ_blocks
+  dips, then climbs: 0.41 → 0.26 → 0.23 → 0.38 → 0.50 → 0.60. Val drop per
+  250 steps:
+
+  | interval | L4 | L0 |
+  |---|---|---|
+  | 250 → 500 | −0.22 | −0.38 |
+  | 500 → 750 | −0.05 | −0.08 |
+  | 750 → 1000 | −0.24 | −0.09 |
+  | 1000 → 1250 | −0.17 | −0.05 |
+  | 1250 → 1500 | −0.14 | −0.04 |
+
+  The dip is the 0-layer model catching up. Bigram statistics are learned
+  fast, so up to step 500 it gains more than the 4-layer one. From step 750
+  it is at its limit, losing a few hundredths per interval, while the
+  4-layer model drops again. That is the claim made a few days earlier,
+  that the counting model saturates and the transformer does not, now in
+  the data. That the restart at 750 is attention beginning to use context is
+  a reading, not yet traced.
+- **3.953 is a bound, not the end value.** Neither run has converged: L4
+  still falls by 0.14 per 250 steps at the end, L0 by 0.04. 3.953 is an
+  upper bound on this configuration's loss, not its final value: what it
+  can do is at least this good. Longer runs would widen the gap.
+- **Step 0 confirms ReZero.** Both runs start at the same loss (7.096 vs
+  7.078). With every residual branch at zero, the 4-layer model *is* the
+  0-layer model at step 0. The excess over ln V (0.04) fits a w_out std of
+  0.02: logit σ ≈ √256 · 0.02 = 0.32, σ²/2 ≈ 0.05, and Jensen puts the true
+  value slightly below that.
+
+The train/val gap is 0.23 (L4) and 0.19 (L0), close to the 0.21 the bigram
+showed at lr 3e-3. That is mostly the positional split, not overfitting.
+
+### Samples at temperature 0.5
+
+```
+L4  Der Charteiverbrauch ist auch ermittelt, dass die Beispiele, die Frage.
+    Der Beispieler hatten sich in der heißt es als Bahndie-Trotzdemokratie.
+    ... Der 96-Jährige Kriegg hatte der Preis
+
+L0  Der Basser-Verikationen im Jahreshalb, ohne zu können. Die Erstin. AFBes
+    bei der Ziele, während der Mittws. Die Polizei im Daten, die
+    Feuerwornung. Dieser. Die Rohlexismundert. Die Polizei soldel und
+    fündigt. Die Polizei.
+```
+
+The 0-layer sample has the bigram's character: correct syllables, short
+fragments, and it falls back on frequent openings (`Die Polizei.` four
+times). The 4-layer one holds a clause together across several tokens
+(`ist auch ermittelt, dass`, `heißt es`, `Der 96-Jährige ... hatte der
+Preis`), with subject and verb agreeing. That is context, visible without a
+number.
+
+### Speed on the Ryzen
+
+2.19 s/step against 2.58–2.9 on the 2019 i9: 22–30% faster, where eight Zen 4
+cores should give 2–3× on parallel work. During training the process kept on
+average **1.80 of 16 logical cores** busy (measured over 20 s). Most of the
+step time is single-threaded code: candle's element-wise CPU passes and
+allocations, not the matmuls. The profiler can start there. This says
+nothing about a GPU, where those passes would run as device kernels.
+
+**Status: diagnosed, not fixed.** Nothing was changed for speed. Which
+element-wise pass costs most is still unprofiled, and making them faster is
+optimisation intent.md §3 does not ask for while training stays practical
+(58 min for this run).
+
+Logs: `out/m4-fixed-T64-L4.log`, `out/m4-fixed-T64-L0.log`.
