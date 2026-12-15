@@ -64,7 +64,8 @@ $C$. $E$ is the only major object in the model whose shape contains no $T$.
 
 ## Static versus contextual
 
-This is where static embeddings such as word2vec (Mikolov et al. 2013)
+This is where static embeddings such as word2vec
+([Mikolov et al. 2013](references.md#mikolov2013))
 differ.
 
 Word2vec is trained as a **separate task** — skip-gram predicts context

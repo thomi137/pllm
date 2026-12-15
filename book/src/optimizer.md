@@ -13,7 +13,7 @@ must serve both.
 
 ## Adam
 
-Adam (Kingma & Ba 2014) estimates the first two moments of the gradient per
+Adam ([Kingma & Ba 2014](references.md#kingma2014)) estimates the first two moments of the gradient per
 parameter, as exponential moving averages:
 
 $$m_t = \beta_1 m_{t-1} + (1-\beta_1)\,g_t, \qquad v_t = \beta_2 v_{t-1} + (1-\beta_2)\,g_t^2$$
@@ -25,7 +25,7 @@ $$\hat m_t = \frac{m_t}{1-\beta_1^t}, \qquad \hat v_t = \frac{v_t}{1-\beta_2^t}$
 
 ## AdamW
 
-AdamW (Loshchilov & Hutter 2017) then steps:
+AdamW ([Loshchilov & Hutter 2017](references.md#loshchilov2017)) then steps:
 
 $$\theta \leftarrow \theta - \eta\,\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon} \;-\; \eta\lambda\,\theta$$
 
