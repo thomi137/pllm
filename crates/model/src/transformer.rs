@@ -350,7 +350,7 @@ impl Mlp {
 }
 
 /// LayerNorm, written out: normalise each position's C channels to mean 0
-/// and variance 1, then scale by γ and shift by β (both learned, [C]).
+/// and variance 1, then scale by γ and shift by β (both learned, `[C]`).
 ///
 /// ```text
 /// x̂ = (x - mean(x)) / √(var(x) + ε)        over the last axis, per position
