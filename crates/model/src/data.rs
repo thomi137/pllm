@@ -52,8 +52,8 @@ impl Dataset {
 
     /// One batch of `batch` windows of length `block`.
     ///
-    /// Returns inputs `[B, T]` and targets `[B, T]`, where target[b][t] is the
-    /// token that followed input[b][t]. The whole of next-token prediction is
+    /// Returns inputs `[B, T]` and targets `[B, T]`, where `target[b][t]` is the
+    /// token that followed `input[b][t]`. The whole of next-token prediction is
     /// that one-position shift.
     pub fn batch(
         &self,

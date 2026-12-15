@@ -3,7 +3,7 @@ name: Pages
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -25,10 +25,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # mdbook und Preprocessor aus dem Cache oder neu
+      #
+      # Exact versions, not ranges: mdbook-katex >= 0.9 talks to mdbook via
+      # the separate `mdbook-preprocessor` crate's JSON protocol, which is
+      # not the same wire format mdbook < 0.5 used internally. `^0.4` here
+      # paired with an unpinned mdbook-katex silently picked up that
+      # incompatible combination and broke every build with "missing field
+      # `items`" (context/history — see the M4 LayerNorm/softmax backward
+      # bug write-up for the sibling case of a candle version skew; this is
+      # the same class of failure, a different library). Pin both ends so a
+      # future `mdbook-katex` release targeting mdbook's next protocol
+      # version cannot silently re-break this.
       - name: Install mdbook
         run: |
-          cargo install mdbook --locked --version ^0.4
-          cargo install mdbook-katex --locked
+          cargo install mdbook --locked --version 0.5.4
+          cargo install mdbook-katex --locked --version 0.10.0
 
       - name: Build book
         run: mdbook build book

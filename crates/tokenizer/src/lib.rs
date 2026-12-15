@@ -7,7 +7,7 @@ use std::collections::HashMap;
 /// Byte-level byte pair encoding.
 ///
 /// IDs 0..=255 are the raw bytes. Every merge creates a new ID from 256 up.
-/// Byte-level means: any UTF-8 input is encodable, there is no <UNK>. Umlauts
+/// Byte-level means: any UTF-8 input is encodable, there is no `<UNK>`. Umlauts
 /// start out as two bytes and grow back together through merges.
 #[derive(Debug, Clone, Default)]
 pub struct Bpe {

@@ -128,7 +128,7 @@ $m$ passes.
 result is one row of the Jacobian, and since $L$ is scalar that row *is* the
 complete gradient. One pass.
 
-The Baur–Strassen theorem (1983) bounds the cost:
+The [Baur–Strassen theorem (1983)](references.md#baurstrassen1983) bounds the cost:
 
 $$\mathrm{cost}(\nabla L) \le c \cdot \mathrm{cost}(L), \qquad c \approx 3\text{–}4$$
 
@@ -141,7 +141,8 @@ more memory than inference.
 ## Why the name
 
 "Autograd" is short for automatic differentiation. It was first the name of
-a specific Python library (Maclaurin, Duvenaud & Adams 2015), which
+a specific Python library
+([Maclaurin, Duvenaud & Adams 2015](references.md#maclaurin2015)), which
 differentiated native NumPy code by tracing the operations actually
 executed. PyTorch adopted the approach and the name, and `torch.autograd` is
 why the word is now used generically for any such engine.
@@ -162,9 +163,9 @@ building expressions. That is the trick the name celebrates.
 What is built here is more precisely **reverse-mode automatic
 differentiation**. The same algorithm has been used in computational fluid
 dynamics and optimal control since the 1970s under the name *adjoint
-method*; Griewank formalised the equivalence. An adjoint Navier–Stokes
-solver and `loss.backward()` are the same procedure with different
-bookkeeping.
+method*; [Griewank & Walther (2008)](references.md#griewank2008) formalise
+the equivalence. An adjoint Navier–Stokes solver and `loss.backward()` are
+the same procedure with different bookkeeping.
 
 ## Verification
 
@@ -210,7 +211,7 @@ The hidden layer has transformed the problem into a space where it *is*
 linearly separable — which is the job of every hidden layer, here and in a
 transformer.
 
-Cybenko (1989) shows that one hidden layer suffices to approximate any
+[Cybenko (1989)](references.md#cybenko1989) shows that one hidden layer suffices to approximate any
 continuous function on a compact set, but the required width can be
 exponential. Depth buys the same expressiveness with polynomially many
 parameters: a function requiring $k$ nested decisions costs

@@ -28,7 +28,7 @@ The shape never changes. Each block **adds** to it:
 $$x^{(\ell+1)} = x^{(\ell)} + \Delta_{\text{attn}} + \Delta_{\text{mlp}}$$
 
 This is accumulation, not a cascade of replacements — a linear channel that
-layers read from and write into (Elhage et al. 2021).
+layers read from and write into ([Elhage et al. 2021](references.md#elhage2021)).
 
 ![The transformer as a residual stream](img/architecture.svg)
 
@@ -45,7 +45,7 @@ time. The gradient consequence is immediate:
 $$\frac{\partial x^{(\ell+1)}}{\partial x^{(\ell)}} = I + \frac{\partial F_\ell}{\partial x^{(\ell)}}$$
 
 The identity term keeps the product over all layers from vanishing
-exponentially. Without residual connections (He et al. 2015) deep networks
+exponentially. Without residual connections ([He et al. 2015](references.md#he2015)) deep networks
 do not train.
 
 ## Step 1 — embedding
@@ -78,7 +78,7 @@ Row $t$ accumulates a gradient from position $t$ of every window in the
 batch. Simple, and what GPT-2 and GPT-3 use. Costs $T \cdot C$ parameters
 and cannot extend beyond the trained length.
 
-**Sinusoidal.** No parameters, a fixed formula (Vaswani et al. 2017):
+**Sinusoidal.** No parameters, a fixed formula ([Vaswani et al. 2017](references.md#vaswani2017)):
 
 $$P_{t,2j} = \sin\!\left(\frac{t}{10000^{2j/C}}\right), \qquad P_{t,2j+1} = \cos\!\left(\frac{t}{10000^{2j/C}}\right)$$
 
@@ -98,7 +98,7 @@ empirically rarely better.
 Either way $T$ is bounded, which is what gives a model its context limit.
 
 **RoPE.** Modern models often drop $P$ entirely and rotate position directly
-into $q$ and $k$, in every layer (Su et al. 2021), using the same rotation
+into $q$ and $k$, in every layer ([Su et al. 2021](references.md#su2021)), using the same rotation
 matrices. Then
 
 $$q_t\cdot k_s = q^\top R(\omega(s-t))\,k$$
@@ -108,7 +108,7 @@ table.
 
 ## Step 3 — layer normalization
 
-Per position, across the $C$ components (Ba et al. 2016):
+Per position, across the $C$ components ([Ba et al. 2016](references.md#ba2016)):
 
 $$\LN(x_t) = \gamma \odot \frac{x_t - \mu_t}{\sigma_t} + \beta$$
 
@@ -230,8 +230,8 @@ unavoidable when reading the literature.
 
 Empirically, after training, some instances attend almost exclusively to the
 immediately preceding token, some to sentence boundaries, some track
-syntactic dependencies, and many are redundant and can be pruned (Clark et
-al. 2019). None of this is specified in advance.
+syntactic dependencies, and many are redundant and can be pruned
+([Clark et al. 2019](references.md#clark2019)). None of this is specified in advance.
 
 ## Step 5 — the MLP
 
@@ -246,8 +246,8 @@ is where most of a transformer's parameters sit.
 
 ### The activation
 
-ReLU works, but transformers conventionally use **GELU** (Hendrycks &
-Gimpel 2016):
+ReLU works, but transformers conventionally use **GELU**
+([Hendrycks & Gimpel 2016](references.md#hendrycks2016)):
 
 $$\mathrm{GELU}(z) = z\,\Phi(z), \qquad \Phi(z) = \tfrac{1}{2}\left[1 + \mathrm{erf}\!\left(\tfrac{z}{\sqrt{2}}\right)\right]$$
 
@@ -374,7 +374,7 @@ $$\alpha^{(2)}_{ts} = f\big(x^{(1)}_t,\, x^{(1)}_s\big)$$
 and $x^{(1)}_s$ already carries information from all $s' \le s$. The second
 layer can therefore query properties that the first layer *created*.
 
-The canonical example is the **induction head** (Elhage et al. 2021): two
+The canonical example is the **induction head** ([Elhage et al. 2021](references.md#elhage2021)): two
 layers together recognise the pattern `A B ... A → B`. Layer 1 lets each
 position record its predecessor; layer 2 searches for an earlier position
 with the same token and reads off its successor. One layer provably cannot
@@ -393,7 +393,7 @@ $$z_t = W_{\text{out}}^\top\,\LN\big(x^{(N)}_t\big) \;\in\; \R^V$$
 cross-entropy against $y_t = \mathrm{idx}_{t+1}$, backward pass, AdamW,
 sampling.
 
-Often $W_{\text{out}} = E^\top$ — *weight tying* (Press & Wolf 2016). It
+Often $W_{\text{out}} = E^\top$ — *weight tying* ([Press & Wolf 2016](references.md#press2016)). It
 saves $V\cdot C$ parameters and generally performs better, since both map
 between the same two spaces.
 

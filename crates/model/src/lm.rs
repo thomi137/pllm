@@ -43,7 +43,7 @@ pub trait LanguageModel {
 
     /// Mean cross-entropy over every position in the batch.
     ///
-    /// candle's cross_entropy wants [N, C] against [N], so the batch and time
+    /// candle's cross_entropy wants `[N, C]` against `[N]`, so the batch and time
     /// axes are flattened together: every one of the B*T positions is just
     /// another independent prediction.
     ///
