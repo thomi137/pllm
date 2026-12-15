@@ -1,0 +1,5 @@
+\R:\mathbb{R}
+\softmax:\operatorname{softmax}
+\LN:\operatorname{LN}
+\MHA:\operatorname{MHA}
+\MLP:\operatorname{MLP}

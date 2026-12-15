@@ -11,13 +11,9 @@ create-missing = false
 
 [preprocessor.katex]
 after = ["links"]
-
-[preprocessor.katex.macros]
-"\\R" = "\\mathbb{R}"
-"\\softmax" = "\\operatorname{softmax}"
-"\\LN" = "\\operatorname{LN}"
-"\\MHA" = "\\operatorname{MHA}"
-"\\MLP" = "\\operatorname{MLP}"
+# mdbook-katex >= 0.10 reads macros from a file, not an inline table (each
+# line "\name:expansion"); see book/macros.txt.
+macros = "macros.txt"
 
 [output.html]
 default-theme = "rust"
