@@ -1,0 +1,35 @@
+[book]
+title = "How a small language model works"
+authors = ["Thomi"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../target/book"
+# Fail the build on a link to a chapter that is not in SUMMARY.md
+create-missing = false
+
+[preprocessor.katex]
+after = ["links"]
+
+[preprocessor.katex.macros]
+"\\R" = "\\mathbb{R}"
+"\\softmax" = "\\operatorname{softmax}"
+"\\LN" = "\\operatorname{LN}"
+"\\MHA" = "\\operatorname{MHA}"
+"\\MLP" = "\\operatorname{MLP}"
+
+[output.html]
+default-theme = "rust"
+preferred-dark-theme = "ayu"
+# Replace <user> with your GitHub handle before publishing
+git-repository-url = "https://github.com/<user>/pllm"
+edit-url-template = "https://github.com/<user>/pllm/edit/main/book/{path}"
+
+[output.html.fold]
+enable = true
+level = 1
+
+[output.html.search]
+enable = true
+limit-results = 20
