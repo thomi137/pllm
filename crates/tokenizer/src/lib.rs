@@ -193,6 +193,28 @@ impl Bpe {
             .collect()
     }
 
+    /// Mean bytes per token when `text` is encoded: how much the merges
+    /// compress. 1.0 is no compression at all (raw bytes); M1 reached 2.35 on
+    /// the German corpus. An empty text has no tokens and gives 0.0.
+    pub fn bytes_per_token(&self, text: &str) -> f64 {
+        let tokens = self.encode(text).len();
+        if tokens == 0 {
+            return 0.0;
+        }
+        text.len() as f64 / tokens as f64
+    }
+
+    /// Trains `num_merges` merges on a raw Leipzig corpus file's contents.
+    ///
+    /// Runs [`clean`] first, inside, so that no caller can forget it: the
+    /// merge table and every model trained on it must see the same text
+    /// (see `clean`). `model::load_corpus` does the same on its side.
+    pub fn from_corpus(raw: &str, num_merges: u32, verbose: bool) -> Self {
+        let mut bpe = Bpe::new();
+        bpe.train(&clean(raw), num_merges, verbose);
+        bpe
+    }
+
     /// Serialises only the merges — the rest is reconstructible from them.
     pub fn to_string_repr(&self) -> String {
         let mut s = String::from("pllm bpe v1\n");
@@ -569,5 +591,37 @@ mod tests {
             "Der Hund bellt.\nDie Katze schläft.\nOhne Nummer.\nx9\tKeine Zahl.\n"
         );
         assert!(!cleaned.contains('4'), "sentence ids leak into the corpus");
+    }
+
+    #[test]
+    fn bytes_per_token_counts_the_compression() {
+        // Untrained, every byte is its own token: exactly 1.0, umlauts
+        // included (ü is two bytes and two tokens).
+        let raw = Bpe::new();
+        assert_eq!(raw.bytes_per_token("Grüezi"), 1.0);
+        assert_eq!(raw.bytes_per_token(""), 0.0);
+
+        // Trained on its own text, the same text compresses.
+        let corpus = "der Hund und die Katze und der Vogel ".repeat(50);
+        let mut bpe = Bpe::new();
+        bpe.train(&corpus, 20, false);
+        assert!(bpe.bytes_per_token(&corpus) > 2.0);
+    }
+
+    #[test]
+    fn from_corpus_cleans_before_training() {
+        // Leipzig lines carry an id and a tab, here also trailing spaces.
+        // Ids and tabs are one-character chunks that never merge, but the
+        // spaces do: trained raw, "   \n" runs become merges. from_corpus
+        // must give the table of the clean text.
+        let raw = "1\tder Hund und die Katze    \n2\tder Hund und die Maus    \n".repeat(30);
+        let via_corpus = Bpe::from_corpus(&raw, 15, false);
+        let mut via_clean = Bpe::new();
+        via_clean.train(&clean(&raw), 15, false);
+        assert_eq!(via_corpus.to_string_repr(), via_clean.to_string_repr());
+
+        let mut via_raw = Bpe::new();
+        via_raw.train(&raw, 15, false);
+        assert_ne!(via_corpus.to_string_repr(), via_raw.to_string_repr());
     }
 }

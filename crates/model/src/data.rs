@@ -30,6 +30,10 @@ impl Rng {
     }
 }
 
+/// Share of the corpus held out for validation: the last 10%, as in every
+/// run since M3, so val losses stay comparable across milestones.
+pub const VAL_FRACTION: f64 = 0.1;
+
 /// A tokenized corpus, split once into train and validation.
 pub struct Dataset {
     pub train: Vec<u32>,

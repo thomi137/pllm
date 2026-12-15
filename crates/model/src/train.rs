@@ -1,7 +1,142 @@
-//! Training settings that are not part of the architecture.
+//! The training loop, and the settings that are not part of the architecture.
 //!
 //! Kept apart from `transformer::Config` on purpose: these change from run
-//! to run and are not needed to load a checkpoint.
+//! to run and are not needed to load a checkpoint (design.md D4).
+
+use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
+
+use candle_core::{Device, Result};
+use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarMap};
+
+use crate::data::{BatchShape, Dataset, Rng, Split};
+use crate::lm::{LanguageModel, Mode, estimate_loss};
+
+/// Everything about a run that is not the model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrainSettings {
+    /// Optimiser steps. The loop runs steps 0..=steps, as M3 and M4 did.
+    pub steps: usize,
+    /// Peak learning rate for AdamW.
+    pub lr: f64,
+    /// Linear warmup steps, 0 = none. See [`learning_rate`].
+    pub warmup_steps: usize,
+    /// Report train and val loss every this many steps, and at the last.
+    pub eval_every: usize,
+    /// Batches averaged per loss estimate. 20 keeps the noise around
+    /// 0.01–0.02 nats (history/m4-transformer.md).
+    pub eval_batches: usize,
+    /// B: windows per batch. T comes from the model's `block_size`.
+    pub batch: usize,
+    /// Seed for batch sampling. Not for the weights: candle cannot seed
+    /// its CPU RNG (design.md D6).
+    pub seed: u64,
+}
+
+impl Default for TrainSettings {
+    /// The M4 run that beat the bigram: lr 1e-3, 1500 steps, eval every 250,
+    /// B = 32, no warmup.
+    fn default() -> Self {
+        TrainSettings {
+            steps: 1500,
+            lr: 1e-3,
+            warmup_steps: 0,
+            eval_every: 250,
+            eval_batches: 20,
+            batch: 32,
+            seed: 1234,
+        }
+    }
+}
+
+/// Train and val loss at one evaluation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Losses {
+    pub train: f64,
+    pub val: f64,
+}
+
+/// What the loop tells its caller after every step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepReport {
+    /// The step just taken, 0..=steps.
+    pub step: usize,
+    /// The last step of the run, for a progress bar's length.
+    pub steps: usize,
+    /// Present only at evaluation steps.
+    pub losses: Option<Losses>,
+    /// Mean wall time per training step so far, loss estimates excluded.
+    pub secs_per_step: f64,
+}
+
+/// Steps at which the loop measures the loss: every `eval_every`-th, and the
+/// last one always, so a run never ends without a final number.
+pub fn is_eval_step(step: usize, settings: &TrainSettings) -> bool {
+    step % settings.eval_every == 0 || step == settings.steps
+}
+
+/// Trains `model`, whose parameters are `varmap`, on `data`.
+///
+/// `on_step` runs after every step and sees a [`StepReport`]. It is where
+/// the caller hangs a progress bar and saves checkpoints, so neither needs
+/// a loop of its own. Returning `ControlFlow::Break` ends the run after that
+/// step, for early stopping. An error from `on_step` (a checkpoint that
+/// cannot be written) ends it too, and is returned.
+///
+/// Returns the last losses measured, `None` only if no evaluation ran.
+pub fn train(
+    model: &impl LanguageModel,
+    varmap: &VarMap,
+    data: &Dataset,
+    settings: &TrainSettings,
+    device: &Device,
+    mut on_step: impl FnMut(&StepReport) -> Result<ControlFlow<()>>,
+) -> Result<Option<Losses>> {
+    let shape = BatchShape {
+        batch: settings.batch,
+        block: model.block_size(),
+    }; // [B, T]
+    let mut opt = AdamW::new(
+        varmap.all_vars(),
+        ParamsAdamW {
+            lr: learning_rate(0, settings.lr, settings.warmup_steps),
+            ..Default::default()
+        },
+    )?;
+    let mut rng = Rng::new(settings.seed);
+
+    let mut last = None;
+    let mut train_time = Duration::ZERO;
+    for step in 0..=settings.steps {
+        let t0 = Instant::now();
+        opt.set_learning_rate(learning_rate(step, settings.lr, settings.warmup_steps));
+        let (x, y) = data.batch(Split::Train, shape, &mut rng, device)?; // [B, T] each
+        let loss = model.loss(&x, &y, Mode::Train)?;
+        opt.backward_step(&loss)?;
+        train_time += t0.elapsed();
+
+        let losses = if is_eval_step(step, settings) {
+            let n = settings.eval_batches;
+            let train = estimate_loss(model, data, Split::Train, n, shape, &mut rng, device)?;
+            let val = estimate_loss(model, data, Split::Val, n, shape, &mut rng, device)?;
+            last = Some(Losses { train, val });
+            last
+        } else {
+            None
+        };
+
+        let report = StepReport {
+            step,
+            steps: settings.steps,
+            losses,
+            secs_per_step: train_time.as_secs_f64() / (step + 1) as f64,
+        };
+        if on_step(&report)?.is_break() {
+            break;
+        }
+    }
+    Ok(last)
+}
 
 /// Learning rate at `step`, with an optional linear warmup.
 ///
@@ -28,6 +163,144 @@ pub fn learning_rate(step: usize, peak: f64, warmup_steps: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transformer::{Config, Gpt};
+    use candle_core::DType;
+    use candle_nn::VarBuilder;
+
+    /// A tiny model on the 0 1 0 2 corpus, with its VarMap and data.
+    fn toy() -> (Gpt, VarMap, Dataset) {
+        let cfg = Config {
+            vocab_size: 3,
+            block_size: 8,
+            n_embd: 16,
+            n_head: 2,
+            n_layer: 1,
+            dropout: 0.0,
+        };
+        let varmap = VarMap::new();
+        let vb = VarBuilder::from_varmap(&varmap, DType::F32, &Device::Cpu);
+        let model = Gpt::new(&cfg, vb).unwrap();
+        let tokens: Vec<u32> = [0, 1, 0, 2].iter().copied().cycle().take(400).collect();
+        (model, varmap, Dataset::new(tokens, 3, 0.1))
+    }
+
+    fn toy_settings(steps: usize) -> TrainSettings {
+        TrainSettings {
+            steps,
+            lr: 3e-3,
+            eval_every: 5,
+            eval_batches: 2,
+            batch: 4,
+            ..TrainSettings::default()
+        }
+    }
+
+    #[test]
+    fn eval_steps_are_every_nth_and_the_last() {
+        let s = TrainSettings {
+            steps: 12,
+            eval_every: 5,
+            ..TrainSettings::default()
+        };
+        let evals: Vec<usize> = (0..=12).filter(|&i| is_eval_step(i, &s)).collect();
+        assert_eq!(evals, vec![0, 5, 10, 12]);
+    }
+
+    #[test]
+    fn train_reports_every_step_and_losses_at_evals_only() {
+        let (model, varmap, data) = toy();
+        let mut steps = Vec::new();
+        let mut evals = Vec::new();
+        let last = train(
+            &model,
+            &varmap,
+            &data,
+            &toy_settings(12),
+            &Device::Cpu,
+            |r| {
+                steps.push(r.step);
+                if let Some(l) = r.losses {
+                    evals.push((r.step, l));
+                }
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+
+        assert_eq!(steps, (0..=12).collect::<Vec<_>>());
+        let at: Vec<usize> = evals.iter().map(|(s, _)| *s).collect();
+        assert_eq!(at, vec![0, 5, 10, 12]);
+        assert_eq!(last, Some(evals.last().unwrap().1));
+    }
+
+    #[test]
+    fn train_lowers_the_loss() {
+        // ln 3 = 1.10 is the uniform loss; the bigram floor of 0 1 0 2 is
+        // 0.347. 150 steps at lr 3e-3 get well below uniform.
+        let (model, varmap, data) = toy();
+        let mut first = None;
+        let last = train(
+            &model,
+            &varmap,
+            &data,
+            &toy_settings(150),
+            &Device::Cpu,
+            |r| {
+                if first.is_none() {
+                    first = r.losses;
+                }
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let first = first.unwrap();
+        assert!(first.train > 0.9, "step 0 should be near ln 3: {first:?}");
+        assert!(last.train < 0.6, "no learning: {first:?} -> {last:?}");
+    }
+
+    #[test]
+    fn break_ends_the_run_after_that_step() {
+        let (model, varmap, data) = toy();
+        let mut seen = Vec::new();
+        train(
+            &model,
+            &varmap,
+            &data,
+            &toy_settings(12),
+            &Device::Cpu,
+            |r| {
+                seen.push(r.step);
+                Ok(if r.step == 3 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn an_error_from_the_callback_ends_the_run() {
+        let (model, varmap, data) = toy();
+        let mut calls = 0;
+        let out = train(
+            &model,
+            &varmap,
+            &data,
+            &toy_settings(12),
+            &Device::Cpu,
+            |_| {
+                calls += 1;
+                candle_core::bail!("disk full")
+            },
+        );
+        assert!(out.is_err());
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     fn no_warmup_is_the_peak_from_the_start() {

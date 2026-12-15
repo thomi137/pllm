@@ -24,11 +24,13 @@
 // Weight init (design.md D7): Kaiming everywhere, ReZero zeroes every
 // block at the start, so there is no init knob left to pass here. Not
 // reproducible either way: candle cannot seed its CPU RNG.
-use candle_core::Device;
-use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarBuilder, VarMap};
-use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
-use pllm_model::train::learning_rate;
-use pllm_model::{Config, Gpt, LanguageModel, Mode, estimate_loss, load_corpus};
+use std::ops::ControlFlow;
+
+use pllm_model::data::{uniform_baseline, unigram_baseline};
+use pllm_model::{
+    Config, Dataset, Device, LanguageModel, Rng, TrainSettings, VAL_FRACTION, load_corpus, new_gpt,
+    train,
+};
 
 /// 0 = no warmup. Switch on only if the loss jumps in the first steps.
 const WARMUP_STEPS: usize = 0;
@@ -43,11 +45,12 @@ fn main() -> candle_core::Result<()> {
     let block: usize = args.get(6).map_or(128, |s| s.parse().expect("block"));
     let corpus_path = args
         .get(7)
-        .map_or("data/deu-ch_newscrawl_2012_1M-sentences.txt", |s| s.as_str());
+        .map_or("data/deu-ch_newscrawl_2012_1M-sentences.txt", |s| {
+            s.as_str()
+        });
     let merges_path = args.get(8).map_or("out/bpe-de.txt", |s| s.as_str());
 
     let device = Device::Cpu;
-    let shape = BatchShape { batch: 32, block }; // [B, T]
 
     let (tokens, bpe) = load_corpus(corpus_path, merges_path)?;
     let vocab = bpe.vocab_size();
@@ -55,7 +58,7 @@ fn main() -> candle_core::Result<()> {
     println!("tokens : {}", tokens.len());
     println!("vocab  : {vocab}");
 
-    let data = Dataset::new(tokens, vocab, 0.1);
+    let data = Dataset::new(tokens, vocab, VAL_FRACTION);
     println!("train  : {} tokens", data.train.len());
     println!("val    : {} tokens\n", data.val.len());
 
@@ -69,50 +72,36 @@ fn main() -> candle_core::Result<()> {
     // the training windows are long, or rows past it never get trained and
     // generate would still feed them.
     let cfg = Config {
-        block_size: shape.block,
+        block_size: block,
         n_layer,
         n_embd,
         ..Config::small(vocab)
     };
-    let varmap = VarMap::new();
-    let vb = VarBuilder::from_varmap(&varmap, candle_core::DType::F32, &device);
-    let model = Gpt::new(&cfg, vb)?;
+    let (model, varmap) = new_gpt(&cfg, &device)?;
     let params: usize = varmap.all_vars().iter().map(|v| v.elem_count()).sum();
     println!("{cfg:?}");
     println!("lr {lr}, warmup {WARMUP_STEPS}");
     println!("parameters : {params}\n");
 
-    let mut opt = AdamW::new(
-        varmap.all_vars(),
-        ParamsAdamW {
-            lr: learning_rate(0, lr, WARMUP_STEPS),
-            ..Default::default()
-        },
-    )?;
-    let mut rng = Rng::new(1234);
-
-    // Time only the training steps, not the loss estimates in between: the
-    // per-step number is what decides how long a full run takes.
-    let mut train_time = std::time::Duration::ZERO;
+    let settings = TrainSettings {
+        steps,
+        lr,
+        warmup_steps: WARMUP_STEPS,
+        eval_every,
+        ..TrainSettings::default()
+    };
     let t0 = std::time::Instant::now();
-    for step in 0..=steps {
-        let ts = std::time::Instant::now();
-        opt.set_learning_rate(learning_rate(step, lr, WARMUP_STEPS));
-        let (x, y) = data.batch(Split::Train, shape, &mut rng, &device)?;
-        let loss = model.loss(&x, &y, Mode::Train)?;
-        opt.backward_step(&loss)?;
-        train_time += ts.elapsed();
-
-        if step % eval_every == 0 {
-            let train = estimate_loss(&model, &data, Split::Train, 20, shape, &mut rng, &device)?;
-            let val = estimate_loss(&model, &data, Split::Val, 20, shape, &mut rng, &device)?;
+    let mut per_step = 0.0;
+    train(&model, &varmap, &data, &settings, &device, |r| {
+        per_step = r.secs_per_step;
+        if let Some(l) = r.losses {
             println!(
-                "step {step:>5}  train {train:.4}  val {val:.4}  ({:.2} s/step)",
-                train_time.as_secs_f64() / (step + 1) as f64
+                "step {:>5}  train {:.4}  val {:.4}  ({:.2} s/step)",
+                r.step, l.train, l.val, r.secs_per_step
             );
         }
-    }
-    let per_step = train_time.as_secs_f64() / (steps + 1) as f64;
+        Ok(ControlFlow::Continue(()))
+    })?;
     println!(
         "\ntraining: {:.1}s total, {per_step:.3} s/step over {} steps",
         t0.elapsed().as_secs_f32(),
@@ -123,6 +112,7 @@ fn main() -> candle_core::Result<()> {
         per_step * 3000.0 / 60.0
     );
 
+    let mut rng = Rng::new(1234);
     let prompt = bpe.encode("Der");
     for temperature in [0.5, 1.0, 1.4] {
         let ids = model.generate(&prompt, 120, temperature, &mut rng, &device)?;

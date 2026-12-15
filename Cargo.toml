@@ -4,6 +4,7 @@ members = [
     "crates/tokenizer",
     "crates/autograd",
     "crates/model",
+    "crates/cli",
 ]
 
 [workspace.package]
@@ -19,9 +20,9 @@ candle-nn = "0.10"
 ndarray = "0.16"
 clap = { version = "4.5", features = ["derive"] }
 indicatif = "0.17"
-anyhow = "1.0"
 
 pllm-tokenizer = { path = "crates/tokenizer" }
+pllm-model = { path = "crates/model" }
 
 [profile.dev.package."*"]
 opt-level = 3

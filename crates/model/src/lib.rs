@@ -4,25 +4,35 @@
 //! model and keeps the loop.
 
 pub mod bigram;
+pub mod checkpoint;
 pub mod data;
 pub mod lm;
 pub mod train;
 pub mod transformer;
 
 pub use bigram::BigramModel;
-pub use data::{Dataset, Rng, Split};
+pub use candle_core::Device;
+pub use candle_nn::VarMap;
+pub use checkpoint::{Checkpoint, Checkpointer, generate_text};
+pub use data::{Dataset, Rng, Split, VAL_FRACTION};
 pub use lm::{LanguageModel, Mode, estimate_loss};
+pub use train::{Losses, StepReport, TrainSettings, train};
 pub use transformer::{Config, Gpt};
 
-use candle_core::Result;
+use candle_core::{DType, Result};
+use candle_nn::VarBuilder;
 use pllm_tokenizer::{Bpe, clean};
 use std::fs;
+use std::path::Path;
 
 /// Reads a corpus and a saved merge table, and tokenizes one with the other.
 ///
 /// The tokenizer is trained separately (M1) and only loaded here — training it
 /// per run would make every experiment's vocabulary different.
-pub fn load_corpus(corpus_path: &str, merges_path: &str) -> Result<(Vec<u32>, Bpe)> {
+pub fn load_corpus(
+    corpus_path: impl AsRef<Path>,
+    merges_path: impl AsRef<Path>,
+) -> Result<(Vec<u32>, Bpe)> {
     let raw = fs::read_to_string(corpus_path).map_err(candle_core::Error::wrap)?;
     let text = clean(&raw);
     let table = fs::read_to_string(merges_path).map_err(candle_core::Error::wrap)?;
@@ -30,4 +40,14 @@ pub fn load_corpus(corpus_path: &str, merges_path: &str) -> Result<(Vec<u32>, Bp
         .map_err(|e| candle_core::Error::Msg(format!("merge table: {e}")))?;
 
     Ok((bpe.encode(&text), bpe))
+}
+
+/// A freshly initialised transformer and the `VarMap` that owns its
+/// weights. The VarMap is what the optimiser updates and what a checkpoint
+/// saves; the model only reads from it.
+pub fn new_gpt(cfg: &Config, device: &Device) -> Result<(Gpt, VarMap)> {
+    let varmap = VarMap::new();
+    let vb = VarBuilder::from_varmap(&varmap, DType::F32, device);
+    let model = Gpt::new(cfg, vb)?;
+    Ok((model, varmap))
 }
