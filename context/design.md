@@ -165,22 +165,62 @@ turns out large. Measured noise so far: 0.013–0.014 nats at 250–500 steps.
 
 ---
 
-## D7 — Weight initialisation (OPEN)
+## D7 — Weight initialisation: Kaiming + ReZero
 
-**Status:** under investigation, M4. See
-[history/m4-transformer.md](history/m4-transformer.md).
+**Status:** in the code since `379b264`; to be confirmed by the first runs
+on the fixed gradient path
+([history/m4-transformer.md](history/m4-transformer.md)).
 
-**Current code.** Linear layers: candle's Kaiming normal, std √(2/fan_in).
-Residual projections (`attn.proj`, `mlp.proj`): that std × 1/√(2N), zero
-bias. `w_out`: std 0.02. Embeddings: `Gpt::EMBEDDING_STD` = 0.02.
+**Decision.** Kaiming everywhere (candle's defaults for `linear` and
+`embedding`). Each residual branch is scaled by a learned scalar, started at
+exactly 0 (ReZero):
 
-**What is known.** This mix does not work. With embeddings at 0.02 and
-Kaiming blocks, the first block's output (~0.7 per branch) overwrites a
-stream of ~0.03, the residual structure is gone, and the model sits at the
-unigram baseline (val ~6.2–6.35). With embeddings at std 1 it learns, but
-the 1/√(2N) factor is calibrated for a unit-scale stream, and std 0.02 is
-GPT-2's value only together with 0.02 for *all* weights.
+```
+x = x + alpha_attn * attn(ln1(x))
+x = x + alpha_mlp  * mlp(ln2(x))
+```
 
-**Candidate.** Consistent GPT-2 init: every weight std 0.02, residual
-projections additionally × 1/√(2N). To be tested after the bottleneck
-question (history/m4) is settled.
+The one exception is `w_out`, with std 0.02 (`OUTPUT_STD`), so that the
+step-0 logits are near-uniform and the loss starts at ln V.
+
+**Why.** The earlier mixes coupled two scales that have nothing to do with
+each other: the stream's scale (set by the embedding init) and each branch's
+output scale (set by LayerNorm and Kaiming). Embeddings at 0.02 next to
+Kaiming blocks let block 1 overwrite the stream. GPT-2's consistent 0.02
+fixes that only if every weight follows it. With ReZero, every block starts
+as the identity, whatever the scales are. The model begins as the 0-layer
+path and switches each branch on only as far as the gradient on α asks.
+
+**Caveat.** The evidence that led here (the init sweep, the "Mixed" vs
+"Gpt2" comparisons) was measured with the gradient bug (D8) in place, when
+only `w_out` trained. That evidence does not support any init choice. ReZero
+stands on its argument, not on those numbers.
+
+---
+
+## D8 — LayerNorm and softmax written out by hand
+
+**Status:** decided, M4 (`31cdb28`).
+
+**Decision.** `transformer.rs` has its own `LayerNorm` (mean, centre,
+variance, divide, γ/β) and `softmax_last` (max, subtract, exp, sum, divide).
+Both are built from ordinary tensor ops. candle-nn's `LayerNorm` and
+`ops::softmax_last_dim` are not used anywhere a gradient must flow.
+
+**Why.** In candle-nn 0.10.2 both fused versions are `apply_op*_no_bwd`.
+They compute the right forward value and record no backward pass, without
+any error. With candle's LayerNorm as `ln_f`, nothing below `w_out` ever
+trained. With candle's softmax in attention, W_Q and W_K never train. Every
+M4 result before 2026-12-14 was lost to this.
+
+**Cost.** Speed. The hand-written softmax costs ~3% per step at T = 64 and
+~30% at T = 256 on the laptop: each step materialises intermediate tensors,
+which the backward pass must keep. Accepted. A fused training kernel with
+our own backward is the kind of premature optimisation intent.md rules out.
+A trace-only fused path is no option either, since training is exactly where
+the backward pass is needed.
+
+**Guard.** `two_steps_move_every_parameter` fails if any Var stays still
+after two AdamW steps. `layer_norm_passes_the_gradient_on` checks the
+LayerNorm gradient directly. Any future candle op should go through the
+same check before it goes into the model.

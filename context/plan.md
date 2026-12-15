@@ -189,14 +189,17 @@ the lesson: the model sees one token back.
 - [x] Shared `LanguageModel` trait so bigram and transformer run through the
       same loss, estimate and sampler (`lm.rs`,
       [history/m3-5-consolidation.md](history/m3-5-consolidation.md))
-- [ ] Token embedding + positional encoding (learned, design.md D2)
-- [ ] Single-head self-attention, causally masked
-- [ ] Multi-head by splitting `C` across `n_head`
-- [ ] MLP block (4× expansion), residuals, LayerNorm (pre-norm)
-- [ ] Blocks stacked, dropout
-- [ ] AdamW, learning-rate warmup
-- [ ] Validation loss clearly below M3
-- [ ] Shape comments `[B, T, C]` at every change of shape
+- [x] Token embedding + positional encoding (learned, design.md D2)
+- [x] Single-head self-attention, causally masked
+- [x] Multi-head by splitting `C` across `n_head`
+- [x] MLP block (4× expansion), residuals, LayerNorm (pre-norm; own
+      implementation, design.md D8)
+- [x] Blocks stacked, dropout
+- [x] AdamW, learning-rate warmup
+- [ ] Validation loss clearly below M3. Every run before 2026-12-14 trained
+      only `w_out` (gradient bug, design.md D8); re-measuring on the fixed
+      code ([history/m4-transformer.md](history/m4-transformer.md))
+- [x] Shape comments `[B, T, C]` at every change of shape
 
 ### Order that surfaces mistakes early
 

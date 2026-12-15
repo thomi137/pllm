@@ -3,10 +3,19 @@
 **Dates:** 2026-12-10 to (in progress)
 **Crate:** `crates/model` (`pllm-model`)
 **Branch:** `feature/transformer` (pushed; master gets it when M4 is done)
-**Status:** model built and tested; **diagnosis in progress**. The
-transformer does not yet beat the bigram (val 4.58).
+**Status:** model built and tested; gradient bug found and fixed
+(2026-12-14, see [The gradient bug](#the-gradient-bug-2026-12-14)); first
+runs on the fixed code in progress.
 
-Design decisions made along the way are in [design.md](../design.md) D3–D7.
+> **Every training result before 2026-12-14 in this file was measured on a
+> model in which only `w_out` trained.** candle's fused LayerNorm and
+> softmax have no backward pass, so the gradient stopped at `ln_f`:
+> embeddings, attention and MLPs never moved. The sections below are kept as
+> the record of how the bug was hunted. Their numbers say nothing about the
+> transformer, and their conclusions (init, softmax bottleneck, "the blocks
+> subtract") are void until re-measured.
+
+Design decisions made along the way are in [design.md](../design.md) D3–D8.
 This file is the experiment log: what was run, the numbers, where the logs
 are.
 
@@ -214,10 +223,14 @@ estimated ~0.8–1 s/step (~45 min for 3000 steps); C=512 ~3–4 s/step (~3 h).
 ## Tools added for this
 
 - `examples/overfit_batch.rs` — `[steps] [lr]`; the bug-vs-speed discriminator.
-- `examples/train_transformer.rs` — `[steps] [lr] [emb_std] [eval_every]
-  [n_layer] [n_embd]`; `eval_every = 500` keeps the loop comparable with M3.
+- `examples/train_transformer.rs` — now `[steps] [lr] [eval_every] [n_layer]
+  [n_embd] [block] [corpus] [merges]`; the init arguments went with ReZero.
+  The default corpus is the 1M-sentence file, which is not on the laptop;
+  pass `data/deu_news_2025_100K-sentences.txt` there.
 - `examples/train_bigram.rs` — gained `[lr]` as 4th argument.
-- `Gpt::with_embedding_std`, `Config.n_layer = 0`.
+- `examples/toy_context.rs` — the 0 1 0 2 toy task, many runs, val sorted.
+- `examples/matmul_bench.rs` — raw candle matmul GFLOP/s on this machine.
+- `Config.n_layer = 0`.
 
 ## Practical notes
 
@@ -256,3 +269,106 @@ entropy vs ln(t+1), ‖Δ‖/‖x‖ per block over training).
 Earlier checks, same day: the blocks have their own parameters (3,764,736
 counted = expected); with zeroed residual projections the 4-block model
 gives bitwise the 0-block logits (`blocks_with_zeroed_branches_are_the_identity`).
+
+## The gradient bug (2026-12-14)
+
+**Found by a weight probe.** Every weight that started at zero stayed at
+zero, even at a learning rate where it should not. A minimal candle program
+showed that zero-initialised Vars do train on their own. So 50 training
+steps were run with the whole model's weights compared before and after.
+Only `w_out.weight` had changed (max |Δ| 1.197); every other parameter
+showed exactly 0.0000.
+
+**Cause, in candle-nn 0.10.2:**
+
+- `LayerNorm::forward` on a contiguous input calls `ops::layer_norm`, which
+  is `apply_op3_no_bwd`.
+- `ops::softmax_last_dim` is `apply_op1_no_bwd` (`ops.rs:430`).
+
+Neither records a backward pass, and neither complains. The gradient
+silently ends there. `ln_f` sits directly below `w_out`, so nothing beneath
+it ever received a gradient. Even with LayerNorm fixed, the softmax alone
+would still have cut off Q and K.
+
+**Fix (`31cdb28`):** both written out with ordinary tensor ops in
+`transformer.rs` (`LayerNorm`, `softmax_last`); design.md D8. Tests:
+
+- `layer_norm_matches_candle`: same output as candle's, within 1e-5.
+- `layer_norm_passes_the_gradient_on`: x, γ and β all get non-zero
+  gradients.
+- `two_steps_move_every_parameter`: two AdamW steps on the whole model, and
+  every Var has changed. It takes two steps because under ReZero step 1
+  moves only the α scalars. This test catches both halves of the bug:
+  candle's LayerNorm leaves almost everything still, candle's softmax leaves
+  exactly W_Q and W_K still.
+
+The generic `candle_nn::ops::softmax(xs, dim)` (lines 22–29) is plain tensor
+ops and does have a backward pass. It is the same five steps as
+`softmax_last`. `lm.rs` keeps `softmax_last_dim` for sampling, where no
+gradient is needed.
+
+On the old code (before ReZero) the toy task went from "stuck at the bigram
+floor" to a median of 0.059–0.067 for every init (39/40 runs at 0.061, lr
+3e-3, 600 steps). lr 0.03 became unstable. The toy numbers on the ReZero
+code are not yet measured.
+
+## Speed on the fixed code (2026-12-15)
+
+Laptop: 2019 MacBook Pro, i9-9880H (8 cores, AVX2, 16 MB L3). C = 256,
+4 layers, B = 32, 100K corpus, timing only the training steps:
+
+| T | params | s/step (21 steps) |
+|---|---|---|
+| 64 | 3.76M | 2.9 |
+| 256 | 3.81M | 14.3 |
+
+That is 5× for 4× T, against the ~12% extra a FLOP count predicts
+(attention/MLP FLOPs ≈ T/(4C)).
+
+**Is it the hand-written softmax?** As a speed probe only, candle's fused
+`softmax_last_dim` was swapped in for 8 steps, then reverted (it cannot
+train Q/K). It also skips the whole Q/K backward pass, so it flatters the
+fused side:
+
+| T | `softmax_last` (correct) | fused, no backward |
+|---|---|---|
+| 64 | 2.58 | 2.50 (−3%) |
+| 256 | 15.7 | 10.9 (−30%) |
+
+The softmax explains part of the T = 256 cost, which fits a cache cliff: at
+T = 256, α is 33.5 MB per block against 16 MB of L3. It explains nothing at
+T = 64. T = 256 is the wrong side of the cliff on this machine.
+
+**Is candle slow here?** `examples/matmul_bench.rs`:
+
+| product | GFLOP/s |
+|---|---|
+| [2048, 2048] × [2048, 2048] | 479 |
+| [2048, 256] × [256, 256] (a projection) | 265 |
+| [128, 64, 64] × [128, 64, 64] (Q Kᵀ, batched) | 58 |
+| [32, 64, 64] × [32, 64, 64] (per head) | 64 |
+
+candle is fast, and per-head versus batched makes no difference. The model
+runs at 6·3.76M·2048 ≈ 46 GFLOP per step / 2.58 s ≈ 18 GFLOP/s. At
+projection speed, the matmuls would take ~0.17 s. Roughly 2.3 s per step
+goes elsewhere: element-wise passes (LayerNorm, softmax, copies), the
+embedding backward, or the cross-entropy over V. Not yet profiled. It makes
+experiments slower; it does not block the measurement.
+
+Metal is not an option here: candle's Metal backend targets Apple Silicon,
+and this is an Intel Mac with an AMD GPU. The faster machine is the Ryzen.
+
+## Re-run on the fixed code: T = 64 (2026-12-15, running)
+
+C = 256, T = 64, lr 1e-3, 1500 steps, eval every 250, 100K corpus, ReZero +
+Kaiming. One run each at n_layer = 4 and n_layer = 0; replicate runs only if
+the result is borderline. Logs: `out/m4-fixed-T64-L4.log`,
+`out/m4-fixed-T64-L0.log`.
+
+Stop rule, fixed before the run: Δ_blocks = val(L0) − val(L4) clearly above
+~0.1 means attention has proved its point at this scale. The larger corpus
+and the GPU questions are then moot for M4. If Δ_blocks is still about 0,
+the next arguments to test are T = 128 (on the Ryzen) and more data, which
+would need intent.md's "few MB" constraint revisited first.
+
+Results: pending.
