@@ -78,3 +78,154 @@ than with sinusoidal encodings, where every position shares the same function.
 change. Comparing val loss and looking at the learned table (do neighbouring
 positions end up with similar vectors?) is the instructive version of this
 question — answered with numbers instead of taste.
+
+---
+
+## D3 — One `LanguageModel` trait for every model
+
+**Decided:** 2026-12-10 (M4 step 1).
+
+**Decision.** `crates/model/src/lm.rs` defines the contract: `forward`
+(`[B, T]` ids → `[B, T, V]` logits) and `block_size`. `loss`, `generate`
+and the free function `estimate_loss` are written once against it. The
+bigram and the transformer both implement it.
+
+**Alternatives.** Copy `loss` / `estimate_loss` / `generate` per model.
+
+**Why.** The M3-vs-M4 comparison must come from the same code, or it compares
+implementations rather than models. `generate` crops the context to
+`block_size()`; the bigram reports 1, so it is fed exactly what it was fed
+before the refactor.
+
+---
+
+## D4 — Architecture config vs training settings
+
+**Decided:** 2026-12-12.
+
+**Decision.**
+
+- `transformer::Config` holds what fixes the model: `vocab_size`,
+  `block_size`, `n_embd`, `n_head`, `n_layer`, `dropout`. It will be saved
+  with a checkpoint (M5); `generate` must read it from there, never from
+  flags, or the weight shapes will not match.
+- Training settings (learning rate, warmup, steps, batch) live apart, in
+  `train.rs` and the example. They change per run and are not needed to load
+  a model.
+- `Config::validate` owns the rules (no zero sizes except `n_layer`,
+  `n_embd % n_head == 0`, dropout in `[0, 1)`). The CLI (M5) fills the struct
+  from flags and calls `validate`; it decides nothing itself.
+- `n_layer = 0` is allowed, as an ablation: embeddings → `ln_f` → `w_out`, a
+  bigram factorised through rank C.
+
+---
+
+## D5 — Train/eval mode passed explicitly
+
+**Decided:** 2026-12-13 (M4 step 6a).
+
+**Decision.** `forward` and `loss` take `Mode::Train | Mode::Eval`.
+`estimate_loss` and `generate` hard-code `Eval`; only the training step
+passes `Train`. Dropout acts only in `Train` and only when `p > 0`, so a
+`p = 0` model draws no masks at all.
+
+**Alternatives.** PyTorch-style `.train()` / `.eval()` state on the model.
+
+**Why.** Hidden state left in the wrong mode is a silent bug: a val loss
+measured with dropout on is systematically too high and nothing errors.
+Explicit modes make every call site state its mode (intent.md §7, "no hidden
+magic"). The test `reported_loss_and_sampling_ignore_dropout` builds two
+models over one `VarMap` (p = 0 and p = 0.5, same weights) and requires
+identical numbers; it was mutation-checked by switching `estimate_loss` to
+`Train`.
+
+Dropout defaults to 0.0: it fights overfitting, which has not been observed
+yet. Switching it on is a separate experiment with one variable.
+
+---
+
+## D6 — Reproducibility without a seed
+
+**Decided:** 2026-12-13.
+
+**Fact.** candle cannot seed its CPU RNG: `Device::Cpu.set_seed` returns
+"cannot seed the CPU rng with set_seed", and two models built in a row have
+different weights (checked). Every random init goes through `rand::rng()`.
+
+**Decision.** Experiments run each configuration at least twice. The noise
+level is the mean |run 1 − run 2|, pooled over all pairs. The decision rule
+is fixed *before* the runs: a difference counts only above twice the pooled
+noise. Batch sampling *is* seeded (`data::Rng`, seed 1234), so batches are
+identical across runs; only the weight init varies.
+
+**Alternative, deferred.** Generate every init ourselves from `data::Rng`
+(Box–Muller), threading an RNG through all constructors. Fully
+reproducible, but a change to every module; worth it only if the noise
+turns out large. Measured noise so far: 0.013–0.014 nats at 250–500 steps.
+
+---
+
+## D7 — Weight initialisation: Kaiming + ReZero
+
+**Status:** in the code since `379b264`. **Confirmed as viable; alternatives
+never compared on correct code.** The first runs on the fixed gradient path
+(2026-12-15) train cleanly: step 0 at ln V + 0.04, the 4-layer model equal
+to the 0-layer one at step 0, val 3.953 after 1500 steps, Δ_blocks = 0.60
+([history/m4-transformer.md](history/m4-transformer.md#results-2026-12-15)).
+That shows the scheme works. It does not show it is the best choice. The
+sweep meant to compare inits measured a frozen model (D8), and no
+alternative has been run since the fix.
+
+**Decision.** Kaiming everywhere (candle's defaults for `linear` and
+`embedding`). Each residual branch is scaled by a learned scalar, started at
+exactly 0 (ReZero):
+
+```
+x = x + alpha_attn * attn(ln1(x))
+x = x + alpha_mlp  * mlp(ln2(x))
+```
+
+The one exception is `w_out`, with std 0.02 (`OUTPUT_STD`), so that the
+step-0 logits are near-uniform and the loss starts at ln V.
+
+**Why.** The earlier mixes coupled two scales that have nothing to do with
+each other: the stream's scale (set by the embedding init) and each branch's
+output scale (set by LayerNorm and Kaiming). Embeddings at 0.02 next to
+Kaiming blocks let block 1 overwrite the stream. GPT-2's consistent 0.02
+fixes that only if every weight follows it. With ReZero, every block starts
+as the identity, whatever the scales are. The model begins as the 0-layer
+path and switches each branch on only as far as the gradient on α asks.
+
+**Caveat.** The evidence that led here (the init sweep, the "Mixed" vs
+"Gpt2" comparisons) was measured with the gradient bug (D8) in place, when
+only `w_out` trained. That evidence does not support any init choice. ReZero
+stands on its argument, not on those numbers.
+
+---
+
+## D8 — LayerNorm and softmax written out by hand
+
+**Status:** decided, M4 (`31cdb28`).
+
+**Decision.** `transformer.rs` has its own `LayerNorm` (mean, centre,
+variance, divide, γ/β) and `softmax_last` (max, subtract, exp, sum, divide).
+Both are built from ordinary tensor ops. candle-nn's `LayerNorm` and
+`ops::softmax_last_dim` are not used anywhere a gradient must flow.
+
+**Why.** In candle-nn 0.10.2 both fused versions are `apply_op*_no_bwd`.
+They compute the right forward value and record no backward pass, without
+any error. With candle's LayerNorm as `ln_f`, nothing below `w_out` ever
+trained. With candle's softmax in attention, W_Q and W_K never train. Every
+M4 result before 2026-12-14 was lost to this.
+
+**Cost.** Speed. The hand-written softmax costs ~3% per step at T = 64 and
+~30% at T = 256 on the laptop: each step materialises intermediate tensors,
+which the backward pass must keep. Accepted. A fused training kernel with
+our own backward is the kind of premature optimisation intent.md rules out.
+A trace-only fused path is no option either, since training is exactly where
+the backward pass is needed.
+
+**Guard.** `two_steps_move_every_parameter` fails if any Var stays still
+after two AdamW steps. `layer_norm_passes_the_gradient_on` checks the
+LayerNorm gradient directly. Any future candle op should go through the
+same check before it goes into the model.

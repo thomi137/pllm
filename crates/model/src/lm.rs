@@ -11,12 +11,28 @@ use candle_nn::ops::softmax_last_dim;
 
 use crate::data::{BatchShape, Dataset, Rng, Split};
 
+/// Whether a forward pass is part of training or not.
+///
+/// It matters only for dropout, which is active in `Train` and a no-op in
+/// `Eval`. Passed explicitly on every call rather than stored on the model
+/// (PyTorch's `.train()` / `.eval()`), because a mode left switched on
+/// silently is exactly the bug: a validation loss measured with dropout
+/// active is systematically too high, and nothing errors.
+///
+/// Only the training step passes `Train`. `estimate_loss` and `generate`
+/// pass `Eval`, and do not take a mode at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Train,
+    Eval,
+}
+
 pub trait LanguageModel {
     /// `idx` is [B, T] token ids, out is [B, T, V] logits.
     ///
     /// Position `t` of the output is the prediction for token `t + 1`, made
     /// from tokens `0..=t` at most — never from anything after `t`.
-    fn forward(&self, idx: &Tensor) -> Result<Tensor>;
+    fn forward(&self, idx: &Tensor, mode: Mode) -> Result<Tensor>;
 
     /// How many trailing tokens the model looks at.
     ///
@@ -30,8 +46,11 @@ pub trait LanguageModel {
     /// candle's cross_entropy wants [N, C] against [N], so the batch and time
     /// axes are flattened together: every one of the B*T positions is just
     /// another independent prediction.
-    fn loss(&self, idx: &Tensor, targets: &Tensor) -> Result<Tensor> {
-        let logits = self.forward(idx)?; // [B, T, V]
+    ///
+    /// `Mode::Train` in the training step, `Mode::Eval` for anything that
+    /// is reported.
+    fn loss(&self, idx: &Tensor, targets: &Tensor, mode: Mode) -> Result<Tensor> {
+        let logits = self.forward(idx, mode)?; // [B, T, V]
         let (b, t, v) = logits.dims3()?;
 
         let logits = logits.reshape((b * t, v))?; // [B*T, V]
@@ -66,7 +85,7 @@ pub trait LanguageModel {
 
             // Every position predicts its successor; only the last one
             // predicts a token that does not exist yet.
-            let logits = self.forward(&idx)?.i((0, t - 1))?; // [V]
+            let logits = self.forward(&idx, Mode::Eval)?.i((0, t - 1))?; // [V]
             let logits = (logits / temperature)?;
             let probs: Vec<f32> = softmax_last_dim(&logits)?.to_vec1()?;
 
@@ -95,6 +114,9 @@ fn sample(probs: &[f32], rng: &mut Rng) -> u32 {
 ///
 /// A single batch is too noisy to compare against a baseline: the number moves
 /// by more between two batches than a real improvement does.
+///
+/// Always `Mode::Eval`: a reported loss is a property of the model, not of
+/// one particular dropout draw.
 pub fn estimate_loss(
     model: &impl LanguageModel,
     data: &Dataset,
@@ -107,7 +129,7 @@ pub fn estimate_loss(
     let mut total = 0.0;
     for _ in 0..batches {
         let (x, y) = data.batch(split, shape, rng, device)?;
-        total += model.loss(&x, &y)?.to_scalar::<f32>()? as f64;
+        total += model.loss(&x, &y, Mode::Eval)?.to_scalar::<f32>()? as f64;
     }
     Ok(total / batches as f64)
 }
@@ -134,7 +156,8 @@ mod tests {
     }
 
     impl LanguageModel for ContextSpy {
-        fn forward(&self, idx: &Tensor) -> Result<Tensor> {
+        fn forward(&self, idx: &Tensor, mode: Mode) -> Result<Tensor> {
+            assert_eq!(mode, Mode::Eval, "generate must not run in training mode");
             let (b, t) = idx.dims2()?;
             self.seen.borrow_mut().push(t);
             Tensor::zeros((b, t, self.vocab), candle_core::DType::F32, idx.device())

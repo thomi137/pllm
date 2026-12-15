@@ -2,11 +2,12 @@
 //
 //   cargo run --release -p pllm-model --example train_bigram
 //
-// Arguments: [steps=3000] [corpus] [merge table]
+// Arguments: [steps=3000] [corpus] [merge table] [lr=0.05]
 use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW};
 use pllm_model::bigram::new_on_cpu;
 use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
+use pllm_model::lm::Mode;
 use pllm_model::{LanguageModel, estimate_loss, load_corpus};
 
 fn main() -> candle_core::Result<()> {
@@ -16,6 +17,7 @@ fn main() -> candle_core::Result<()> {
         .get(2)
         .map_or("data/deu_news_2025_100K-sentences.txt", |s| s.as_str());
     let merges_path = args.get(3).map_or("out/bpe-de.txt", |s| s.as_str());
+    let lr: f64 = args.get(4).map_or(0.05, |s| s.parse().expect("lr"));
 
     let device = Device::Cpu;
     let shape = BatchShape {
@@ -43,7 +45,7 @@ fn main() -> candle_core::Result<()> {
     let mut opt = AdamW::new(
         varmap.all_vars(),
         ParamsAdamW {
-            lr: 0.05,
+            lr,
             ..Default::default()
         },
     )?;
@@ -52,7 +54,7 @@ fn main() -> candle_core::Result<()> {
     let t0 = std::time::Instant::now();
     for step in 0..=steps {
         let (x, y) = data.batch(Split::Train, shape, &mut rng, &device)?;
-        let loss = model.loss(&x, &y)?;
+        let loss = model.loss(&x, &y, Mode::Train)?;
         opt.backward_step(&loss)?;
 
         if step % 500 == 0 {

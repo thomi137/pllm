@@ -6,10 +6,13 @@
 pub mod bigram;
 pub mod data;
 pub mod lm;
+pub mod train;
+pub mod transformer;
 
 pub use bigram::BigramModel;
 pub use data::{Dataset, Rng, Split};
-pub use lm::{LanguageModel, estimate_loss};
+pub use lm::{LanguageModel, Mode, estimate_loss};
+pub use transformer::{Config, Gpt};
 
 use candle_core::Result;
 use pllm_tokenizer::{Bpe, clean};

@@ -8,7 +8,7 @@
 use candle_core::{DType, Device, Result, Tensor};
 use candle_nn::{Embedding, Module, VarBuilder, embedding};
 
-use crate::lm::LanguageModel;
+use crate::lm::{LanguageModel, Mode};
 
 pub struct BigramModel {
     /// Row `i` *is* the logit vector for "what follows token i" — [V, V].
@@ -34,7 +34,9 @@ impl LanguageModel for BigramModel {
     ///
     /// Each position is looked up on its own, so position `t` depends on
     /// token `t` alone — causal by construction, no mask needed.
-    fn forward(&self, idx: &Tensor) -> Result<Tensor> {
+    ///
+    /// No dropout, so `mode` changes nothing here.
+    fn forward(&self, idx: &Tensor, _mode: Mode) -> Result<Tensor> {
         self.table.forward(idx)
     }
 
@@ -82,7 +84,7 @@ mod tests {
         let (model, _vm) = new_on_cpu(50).unwrap();
         let idx = Tensor::from_vec(vec![1u32, 2, 3, 4, 5, 6], (2, 3), &Device::Cpu).unwrap();
 
-        let logits = model.forward(&idx).unwrap();
+        let logits = model.forward(&idx, Mode::Eval).unwrap();
         assert_eq!(logits.dims(), &[2, 3, 50]); // [B, T, V]
     }
 
@@ -180,7 +182,7 @@ mod tests {
                     &Device::Cpu,
                 )
                 .unwrap();
-            let loss = model.loss(&x, &y).unwrap();
+            let loss = model.loss(&x, &y, Mode::Train).unwrap();
             opt.backward_step(&loss).unwrap();
         }
 

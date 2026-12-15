@@ -8,12 +8,16 @@
 Milestones are sequential. Each is independently runnable and independently
 instructive. Do not start the next before the previous passes its tests.
 
-State on 2026-12-10: **M1, M2 and M3 done, plus the M3.5 consolidation**
+State on 2026-12-15: **M1 to M4 done, plus the M3.5 consolidation**
 ([history/m3-5-consolidation.md](history/m3-5-consolidation.md)). M1: 2.35
 bytes/token on 11 MB of German news. M2: XOR converges, gradients verified
 numerically. M3: bigram val loss 4.58 against a unigram baseline of 6.20.
 M3.5: one shared `clean()`, token-id serialisation merged, a `LanguageModel`
-trait shared by every model, and design.md written. Next up is M4, step 2.
+trait shared by every model, and design.md written. M4: transformer val loss
+3.953 after 1500 steps (C = 256, 4 layers, T = 64); the same model without
+blocks reaches 4.552, so the blocks are worth 0.60 nats
+([history/m4-transformer.md](history/m4-transformer.md)). Next up is M5,
+the CLI.
 
 ---
 
@@ -189,14 +193,18 @@ the lesson: the model sees one token back.
 - [x] Shared `LanguageModel` trait so bigram and transformer run through the
       same loss, estimate and sampler (`lm.rs`,
       [history/m3-5-consolidation.md](history/m3-5-consolidation.md))
-- [ ] Token embedding + positional encoding (learned, design.md D2)
-- [ ] Single-head self-attention, causally masked
-- [ ] Multi-head by splitting `C` across `n_head`
-- [ ] MLP block (4× expansion), residuals, LayerNorm (pre-norm)
-- [ ] Blocks stacked, dropout
-- [ ] AdamW, learning-rate warmup
-- [ ] Validation loss clearly below M3
-- [ ] Shape comments `[B, T, C]` at every change of shape
+- [x] Token embedding + positional encoding (learned, design.md D2)
+- [x] Single-head self-attention, causally masked
+- [x] Multi-head by splitting `C` across `n_head`
+- [x] MLP block (4× expansion), residuals, LayerNorm (pre-norm; own
+      implementation, design.md D8)
+- [x] Blocks stacked, dropout
+- [x] AdamW, learning-rate warmup
+- [x] Validation loss clearly below M3: 3.953 against 4.58, with
+      Δ_blocks = 0.60 against the 0-layer model (2026-12-15). Every run
+      before 2026-12-14 trained only `w_out` (gradient bug, design.md D8)
+      ([history/m4-transformer.md](history/m4-transformer.md))
+- [x] Shape comments `[B, T, C]` at every change of shape
 
 ### Order that surfaces mistakes early
 
