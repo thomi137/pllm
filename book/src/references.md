@@ -30,27 +30,6 @@
 
 ## Components
 
-<<<<<<< HEAD
-- Ba, Kiros & Hinton (2016), *Layer Normalization*, arXiv:1607.06450
-- He et al. (2015), *Deep Residual Learning for Image Recognition*,
-  arXiv:1512.03385 — residual connections
-- Hendrycks & Gimpel (2016), *Gaussian Error Linear Units (GELUs)*,
-  arXiv:1606.08415 — $\mathrm{GELU}(z) = z\,\Phi(z)$, the activation used in
-  the MLP. Unlike ReLU it is smooth and weights the input by the probability
-  that a standard normal falls below it, rather than gating on the sign
-  alone
-- Kingma & Ba (2014), *Adam: A Method for Stochastic Optimization*,
-  arXiv:1412.6980
-- Loshchilov & Hutter (2017), *Decoupled Weight Decay Regularization*,
-  arXiv:1711.05101 — AdamW
-- Su et al. (2021), *RoFormer: Enhanced Transformer with Rotary Position
-  Embedding*, arXiv:2104.09864
-- Press & Wolf (2016), *Using the Output Embedding to Improve Language
-  Models*, arXiv:1608.05859 — weight tying
-- Bachlechner et al. (2020), *ReZero is All You Need: Fast Convergence at
-  Large Depth*, arXiv:2003.04887 — each residual branch scaled by a learned
-  scalar that starts at zero, so every block begins as the identity
-=======
 - <a id="ba2016"></a>Ba, Kiros & Hinton (2016), *Layer Normalization*,
   [arXiv:1607.06450](https://arxiv.org/abs/1607.06450)
 - <a id="he2015"></a>He et al. (2015), *Deep Residual Learning for Image
@@ -73,7 +52,6 @@
 - <a id="press2016"></a>Press & Wolf (2016), *Using the Output Embedding to
   Improve Language Models*,
   [arXiv:1608.05859](https://arxiv.org/abs/1608.05859) — weight tying
->>>>>>> aa18f8da05c21bbbfcbb294af8853ef076a4af06
 
 ## Theory
 
@@ -97,28 +75,6 @@
 
 ## Interpretation and formalism
 
-<<<<<<< HEAD
-- Elhage et al. (2021), *A Mathematical Framework for Transformer Circuits*,
-  transformer-circuits.pub — the residual stream as a linear channel,
-  $W_QW_K^\top$ as a single matrix, induction heads. Replaces metaphor with
-  algebra, and the most satisfying treatment for a reader with a
-  mathematical background
-- Phuong & Hutter (2022), *Formal Algorithms for Transformers*,
-  arXiv:2207.09238 — definitions and pseudocode, no prose
-- Clark et al. (2019), *What Does BERT Look At? An Analysis of BERT's
-  Attention*, arXiv:1906.04341 — what attention instances learn empirically
-- Yang et al. (2018), *Breaking the Softmax Bottleneck: A High-Rank RNN
-  Language Model*, arXiv:1711.03953 — a softmax over a $C$-dimensional
-  vector can express log-probability matrices of rank at most about $C + 1$
-
-## Practical
-
-- Karpathy, *Neural Networks: Zero to Hero* — the video "Let's build GPT:
-  from scratch" covers the bigram-to-transformer progression in Python
-- Karpathy, *nanoGPT* — roughly 300 lines, useful as a reference
-  implementation to compare against
-- Alammar, *The Illustrated Transformer* — the best visual introduction
-=======
 - <a id="elhage2021"></a>Elhage et al. (2021), *A Mathematical Framework for
   Transformer Circuits*,
   [transformer-circuits.pub](https://transformer-circuits.pub/2021/framework/)
@@ -150,7 +106,6 @@
 - <a id="yang2017"></a>Yang et al. (2017), *Breaking the Softmax
   Bottleneck: A High-Rank RNN Language Model*,
   [arXiv:1711.03953](https://arxiv.org/abs/1711.03953)
->>>>>>> aa18f8da05c21bbbfcbb294af8853ef076a4af06
 
 ## Data
 
