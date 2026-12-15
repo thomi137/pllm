@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 380" width="720" height="380" role="img" aria-labelledby="t d">
+  <title id="t">Where the gradient stops</title>
+  <desc id="d">Two versions of the same model: embeddings, blocks, final layer norm, W_out, loss. The forward pass runs left to right in both. Top: with a fused layer norm that records no backward pass, the gradient travels back from the loss to W_out and stops at the layer norm; the layer norm, the blocks and the embeddings never change. Bottom: with a layer norm built from ordinary tensor operations, the gradient reaches every parameter.</desc>
+  <defs>
+    <marker id="f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#191919"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f47230"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Inter, 'Liberation Sans', 'Noto Sans', Arial, sans-serif; fill: #191919; }
+    .head { font-size: 14px; font-weight: 600; }
+    .lbl { font-size: 14px; }
+    .note { font-size: 12px; fill: #666666; }
+    .live { fill: #ffffff; stroke: #191919; stroke-width: 1.5; }
+    .dead { fill: #f4f4f4; stroke: #c8c8c8; stroke-width: 1.5; stroke-dasharray: 4 3; }
+    .deadt { fill: #9c9c9c; }
+    .fwd { stroke: #191919; stroke-width: 1.5; }
+    .bwd { stroke: #f47230; stroke-width: 2; }
+  </style>
+  <rect x="0" y="0" width="720" height="380" rx="8" fill="#ffffff"/>
+
+  <!-- legend -->
+  <line class="fwd" x1="430" y1="22" x2="460" y2="22" marker-end="url(#f)"/>
+  <text class="note" x="466" y="26">forward</text>
+  <line class="bwd" x1="560" y1="22" x2="530" y2="22" marker-end="url(#g)"/>
+  <text class="note" x="566" y="26">gradient</text>
+
+  <!-- panel A: fused LayerNorm -->
+  <text class="head" x="24" y="52">Fused LayerNorm: apply_op3_no_bwd</text>
+  <g>
+    <rect class="dead" x="24"  y="68" width="112" height="40" rx="6"/><text class="lbl deadt" x="80"  y="93" text-anchor="middle">embeddings</text>
+    <rect class="dead" x="164" y="68" width="112" height="40" rx="6"/><text class="lbl deadt" x="220" y="93" text-anchor="middle">N blocks</text>
+    <rect class="dead" x="304" y="68" width="112" height="40" rx="6"/><text class="lbl deadt" x="360" y="93" text-anchor="middle">LN_f</text>
+    <rect class="live" x="444" y="68" width="112" height="40" rx="6"/><text class="lbl" x="500" y="93" text-anchor="middle">W_out</text>
+    <rect class="live" x="584" y="68" width="112" height="40" rx="6"/><text class="lbl" x="640" y="93" text-anchor="middle">loss</text>
+    <line class="fwd" x1="136" y1="80" x2="162" y2="80" marker-end="url(#f)"/>
+    <line class="fwd" x1="276" y1="80" x2="302" y2="80" marker-end="url(#f)"/>
+    <line class="fwd" x1="416" y1="80" x2="442" y2="80" marker-end="url(#f)"/>
+    <line class="fwd" x1="556" y1="80" x2="582" y2="80" marker-end="url(#f)"/>
+    <line class="bwd" x1="584" y1="98" x2="558" y2="98" marker-end="url(#g)"/>
+    <line class="bwd" x1="444" y1="98" x2="424" y2="98"/>
+    <!-- the wall -->
+    <line x1="424" y1="88" x2="424" y2="108" stroke="#f47230" stroke-width="3"/>
+  </g>
+  <text class="note" x="220" y="128" text-anchor="middle">after 50 steps: max |Δ| = 0.0000</text>
+  <text class="note" x="500" y="128" text-anchor="middle">max |Δ| = 1.197</text>
+  <text class="note" x="424" y="146" text-anchor="middle" fill="#f47230">gradient ends here, without an error</text>
+  <text class="note" x="24" y="168">The loss still falls: W_out alone is a linear model on frozen random features.</text>
+
+  <line x1="24" y1="180" x2="696" y2="180" stroke="#ececec" stroke-width="1"/>
+
+  <!-- panel B: LayerNorm from tensor ops -->
+  <text class="head" x="24" y="214">LayerNorm from ordinary tensor ops: mean, subtract, var, divide, γ, β</text>
+  <g>
+    <rect class="live" x="24"  y="230" width="112" height="40" rx="6"/><text class="lbl" x="80"  y="255" text-anchor="middle">embeddings</text>
+    <rect class="live" x="164" y="230" width="112" height="40" rx="6"/><text class="lbl" x="220" y="255" text-anchor="middle">N blocks</text>
+    <rect class="live" x="304" y="230" width="112" height="40" rx="6"/><text class="lbl" x="360" y="255" text-anchor="middle">LN_f</text>
+    <rect class="live" x="444" y="230" width="112" height="40" rx="6"/><text class="lbl" x="500" y="255" text-anchor="middle">W_out</text>
+    <rect class="live" x="584" y="230" width="112" height="40" rx="6"/><text class="lbl" x="640" y="255" text-anchor="middle">loss</text>
+    <line class="fwd" x1="136" y1="242" x2="162" y2="242" marker-end="url(#f)"/>
+    <line class="fwd" x1="276" y1="242" x2="302" y2="242" marker-end="url(#f)"/>
+    <line class="fwd" x1="416" y1="242" x2="442" y2="242" marker-end="url(#f)"/>
+    <line class="fwd" x1="556" y1="242" x2="582" y2="242" marker-end="url(#f)"/>
+    <line class="bwd" x1="584" y1="260" x2="558" y2="260" marker-end="url(#g)"/>
+    <line class="bwd" x1="444" y1="260" x2="418" y2="260" marker-end="url(#g)"/>
+    <line class="bwd" x1="304" y1="260" x2="278" y2="260" marker-end="url(#g)"/>
+    <line class="bwd" x1="164" y1="260" x2="138" y2="260" marker-end="url(#g)"/>
+  </g>
+  <text class="note" x="24" y="294">every parameter moves; the test two_steps_move_every_parameter checks exactly that</text>
+
+  <text class="note" x="24" y="340">The same holds for the fused softmax in attention: W_Q and W_K then never train,</text>
+  <text class="note" x="24" y="358">while W_V, W_O and the MLP do, because they sit after α in the graph.</text>
+</svg>

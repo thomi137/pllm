@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" width="720" height="420" role="img" aria-labelledby="t d">
+  <title id="t">Validation loss: transformer with 4 blocks against 0 blocks</title>
+  <desc id="d">Validation loss over 1500 training steps. With 4 blocks: 7.096, 4.782, 4.559, 4.508, 4.264, 4.091, 3.953 at steps 0 to 1500 in steps of 250. With 0 blocks: 7.078, 5.195, 4.818, 4.737, 4.643, 4.596, 4.552. Reference lines: uniform ln V = 7.05, unigram 6.20, converged bigram 4.58.</desc>
+  <style>
+    text { font-family: Inter, 'Liberation Sans', 'Noto Sans', Arial, sans-serif; fill: #191919; }
+    .tick { font-size: 12px; fill: #666666; font-variant-numeric: tabular-nums; }
+    .axis-title { font-size: 12px; fill: #666666; }
+    .ref { font-size: 12px; fill: #666666; }
+    .lab { font-size: 13px; font-weight: 600; }
+    .val { font-size: 12px; fill: #666666; font-variant-numeric: tabular-nums; }
+    .grid { stroke: #ececec; stroke-width: 1; }
+    .refline { stroke: #9c9c9c; stroke-width: 1; stroke-dasharray: 4 4; }
+  </style>
+  <rect x="0" y="0" width="720" height="420" rx="8" fill="#ffffff"/>
+
+  <!-- plot area: x 64..568 (step 0..1500, 84 px per 250), y 40..340 (loss 7.5..3.5, 75 px per nat) -->
+  <g>
+    <line class="grid" x1="64" x2="568" y1="77.5"  y2="77.5"/>
+    <line class="grid" x1="64" x2="568" y1="152.5" y2="152.5"/>
+    <line class="grid" x1="64" x2="568" y1="227.5" y2="227.5"/>
+    <line class="grid" x1="64" x2="568" y1="302.5" y2="302.5"/>
+    <line x1="64" x2="568" y1="340" y2="340" stroke="#9c9c9c" stroke-width="1"/>
+  </g>
+  <g class="tick" text-anchor="end">
+    <text x="56" y="81.5">7</text>
+    <text x="56" y="156.5">6</text>
+    <text x="56" y="231.5">5</text>
+    <text x="56" y="306.5">4</text>
+  </g>
+  <g class="tick" text-anchor="middle">
+    <text x="64"  y="358">0</text>
+    <text x="148" y="358">250</text>
+    <text x="232" y="358">500</text>
+    <text x="316" y="358">750</text>
+    <text x="400" y="358">1000</text>
+    <text x="484" y="358">1250</text>
+    <text x="568" y="358">1500</text>
+  </g>
+  <text class="axis-title" x="316" y="384" text-anchor="middle">training step</text>
+  <text class="axis-title" x="18" y="190" text-anchor="middle" transform="rotate(-90 18 190)">validation loss (nats)</text>
+
+  <!-- reference lines -->
+  <line class="refline" x1="64" x2="568" y1="73.5" y2="73.5"/>
+  <text class="ref" x="300" y="66">uniform, ln V = 7.05</text>
+  <line class="refline" x1="64" x2="568" y1="137.8" y2="137.8"/>
+  <text class="ref" x="300" y="130">unigram (no context) 6.20</text>
+  <line class="refline" x1="64" x2="568" y1="259" y2="259"/>
+
+  <!-- 0 blocks: orange -->
+  <polyline fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round"
+    points="64,71.7 148,212.9 232,241.2 316,247.2 400,254.3 484,257.8 568,261.1"/>
+  <g fill="#f47230" stroke="#ffffff" stroke-width="2">
+    <circle cx="64" cy="71.7" r="4.5"/><circle cx="148" cy="212.9" r="4.5"/>
+    <circle cx="232" cy="241.2" r="4.5"/><circle cx="316" cy="247.2" r="4.5"/>
+    <circle cx="400" cy="254.3" r="4.5"/><circle cx="484" cy="257.8" r="4.5"/>
+    <circle cx="568" cy="261.1" r="4.5"/>
+  </g>
+
+  <!-- 4 blocks: blue -->
+  <polyline fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round"
+    points="64,70.3 148,243.9 232,260.6 316,264.4 400,282.7 484,295.7 568,306.0"/>
+  <g fill="#257de0" stroke="#ffffff" stroke-width="2">
+    <circle cx="64" cy="70.3" r="4.5"/><circle cx="148" cy="243.9" r="4.5"/>
+    <circle cx="232" cy="260.6" r="4.5"/><circle cx="316" cy="264.4" r="4.5"/>
+    <circle cx="400" cy="282.7" r="4.5"/><circle cx="484" cy="295.7" r="4.5"/>
+    <circle cx="568" cy="306.0" r="4.5"/>
+  </g>
+
+  <!-- direct labels at the line ends; identity never by colour alone -->
+  <g>
+    <line x1="578" x2="590" y1="246" y2="246" stroke="#f47230" stroke-width="2"/>
+    <text class="lab" x="596" y="250">0 blocks</text>
+    <text class="val" x="596" y="265">4.552</text>
+
+    <line x1="578" x2="590" y1="290" y2="290" stroke="#9c9c9c" stroke-width="1" stroke-dasharray="4 4"/>
+    <text class="ref" x="596" y="287">bigram,</text>
+    <text class="ref" x="596" y="301">converged 4.58</text>
+
+    <line x1="578" x2="590" y1="320" y2="320" stroke="#257de0" stroke-width="2"/>
+    <text class="lab" x="596" y="324">4 blocks</text>
+    <text class="val" x="596" y="339">3.953</text>
+  </g>
+
+  <text class="val" x="64" y="408">C = 256, T = 64, B = 32, AdamW at lr 1e-3, 11 MB of German news, V = 1156. One run per model.</text>
+</svg>

@@ -34,6 +34,9 @@
   Embedding*, arXiv:2104.09864
 - Press & Wolf (2016), *Using the Output Embedding to Improve Language
   Models*, arXiv:1608.05859 — weight tying
+- Bachlechner et al. (2020), *ReZero is All You Need: Fast Convergence at
+  Large Depth*, arXiv:2003.04887 — each residual branch scaled by a learned
+  scalar that starts at zero, so every block begins as the identity
 
 ## Theory
 
@@ -62,6 +65,9 @@
   arXiv:2207.09238 — definitions and pseudocode, no prose
 - Clark et al. (2019), *What Does BERT Look At? An Analysis of BERT's
   Attention*, arXiv:1906.04341 — what attention instances learn empirically
+- Yang et al. (2018), *Breaking the Softmax Bottleneck: A High-Rank RNN
+  Language Model*, arXiv:1711.03953 — a softmax over a $C$-dimensional
+  vector can express log-probability matrices of rank at most about $C + 1$
 
 ## Practical
 
@@ -70,8 +76,6 @@
 - Karpathy, *nanoGPT* — roughly 300 lines, useful as a reference
   implementation to compare against
 - Alammar, *The Illustrated Transformer* — the best visual introduction
-- Yang et. al. - Breaking the Softmax Bottleneck: A High-Rank RNN Language Model
-
 
 ## Data
 

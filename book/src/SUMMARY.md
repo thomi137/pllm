@@ -10,6 +10,7 @@
 - [Loss, softmax and what the numbers mean](loss.md)
 - [Optimization: SGD and AdamW](optimizer.md)
 - [The transformer](transformer.md)
+- [The transformer on real data](measuring.md)
 - [Generation: sampling](sampling.md)
 - [What scales and what does not](scale.md)
 

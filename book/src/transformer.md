@@ -30,6 +30,11 @@ $$x^{(\ell+1)} = x^{(\ell)} + \Delta_{\text{attn}} + \Delta_{\text{mlp}}$$
 This is accumulation, not a cascade of replacements — a linear channel that
 layers read from and write into (Elhage et al. 2021).
 
+![The transformer as a residual stream](img/architecture.svg)
+
+The diagram is the whole model. The steps below go through it top to
+bottom.
+
 Written as $\Phi_\ell(x) = x + F_\ell(x)$, the stack is a discrete flow:
 
 $$x^{(\ell+1)} - x^{(\ell)} = F_\ell\big(x^{(\ell)}\big)$$
@@ -175,6 +180,13 @@ normalization runs over permitted positions only — which is why the mask is
 applied *before* the softmax and as $-\infty$ rather than as a zero weight
 afterwards. Each row sums to one, and $\alpha$ is lower triangular.
 
+![The causal mask before and after the softmax](img/causal-mask.svg)
+
+The right panel is the reference case: if all permitted scores are equal,
+row $t$ spreads its weight evenly over its $t + 1$ permitted positions.
+Position 0 can only read itself, whatever the scores. Training moves the
+weight away from this even spread, towards the positions that help.
+
 ### Average the values
 
 $$\mathrm{out}_t = \sum_{s\le t}\alpha_{ts}\,v_s$$
@@ -318,6 +330,26 @@ branch, not on the through-line.
 Conceptually a block need not regenerate everything, only contribute a
 correction. That is the sense in which the stream is "residual".
 
+### Starting every block at zero
+
+One refinement takes the idea to its limit. Scale each branch by a learned
+scalar that starts at exactly zero (Bachlechner et al. 2020, "ReZero"):
+
+$$\tilde x = x + \alpha_{\text{attn}}\,\MHA(\LN(x)), \qquad x' = \tilde x + \alpha_{\text{mlp}}\,\MLP(\LN(\tilde x))$$
+
+At $\alpha = 0$ every block is the identity, so the untrained model is the
+model with no blocks at all: embedding, position, $\LN_f$, $W_{\text{out}}$.
+The gradient on each $\alpha$ then decides how far that branch is switched
+on.
+
+The reason to do this is the scale of the branch outputs. LayerNorm fixes
+the scale of what a branch *reads*, but not the scale of what it *writes*.
+That is set by the initialisation of the branch's own weights. If a branch
+adds vectors much larger than the stream, block 1 overwrites the embedding
+before training has started. A zero gate removes the question: nothing is
+added until the gradient asks for it. This is what the model in
+[the next chapter](measuring.md) uses.
+
 ## Step 7 — stacking
 
 Steps 3 to 6 constitute a **block**. Each
@@ -392,7 +424,10 @@ used, since the earlier ones predict tokens that are already known.
 | $W_{\text{out}}$ | $C\times V$ | model |
 
 At $C = 128$, $N = 4$, $n = 4$, $T = 128$, $V = 1156$ this comes to roughly
-one million parameters.
+one million parameters. The model measured in
+[the next chapter](measuring.md) has $C = 256$ and $T = 64$: 3,764,744
+parameters, of which the blocks hold about 3.2 million. The width enters
+squared.
 
 ## Build order
 
@@ -408,3 +443,8 @@ Each stage is runnable and measurable, which is the point:
 Stage 2 provokes the bug deliberately, to confirm the mechanism works at
 all, before fixing it. A loss that is too good together with poor generation
 always means information is leaking from the future.
+
+The opposite failure is quieter: a loss that falls, but not far enough,
+because part of the model is not training at all. Stage 1 does not catch it.
+A check that every parameter actually changes does. Both are in
+[the next chapter](measuring.md), with the numbers.

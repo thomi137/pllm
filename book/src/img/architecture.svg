@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 640" width="720" height="640" role="img" aria-labelledby="t d">
+  <title id="t">The decoder-only transformer as a residual stream</title>
+  <desc id="d">Token ids are embedded and a position vector is added, giving the residual stream of shape T by C. Each of N blocks reads the stream twice: layer norm, multi-head attention, scaled by alpha_attn, added back; then layer norm, MLP, scaled by alpha_mlp, added back. After the last block a final layer norm and the projection W_out give logits of shape T by V.</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#191919"/>
+    </marker>
+    <marker id="arrb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#257de0"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Inter, 'Liberation Sans', 'Noto Sans', Arial, sans-serif; fill: #191919; }
+    .box { fill: #ffffff; stroke: #191919; stroke-width: 1.5; }
+    .op  { fill: #eaf3fd; stroke: #257de0; stroke-width: 1.5; }
+    .gate { fill: #ffffff; stroke: #257de0; stroke-width: 1.5; }
+    .lbl { font-size: 14px; }
+    .math { font-size: 14px; font-style: italic; }
+    .shape { font-size: 12px; fill: #666666; font-family: 'JetBrains Mono', Consolas, monospace; }
+    .note { font-size: 12px; fill: #666666; }
+    .stream { stroke: #191919; stroke-width: 4; }
+    .branch { stroke: #257de0; stroke-width: 1.5; fill: none; }
+  </style>
+  <rect x="0" y="0" width="720" height="640" rx="8" fill="#ffffff"/>
+
+  <!-- input -->
+  <rect class="box" x="120" y="20" width="160" height="36" rx="6"/>
+  <text class="lbl" x="200" y="43" text-anchor="middle">token ids idx</text>
+  <text class="shape" x="292" y="43">[T]</text>
+  <line x1="200" y1="56" x2="200" y2="80" stroke="#191919" stroke-width="1.5" marker-end="url(#arr)"/>
+
+  <rect class="box" x="100" y="82" width="200" height="36" rx="6"/>
+  <text class="lbl" x="200" y="105" text-anchor="middle">E[idx] + P</text>
+  <text class="note" x="312" y="98">token embedding plus</text>
+  <text class="note" x="312" y="113">learned position</text>
+
+  <!-- residual stream -->
+  <line class="stream" x1="200" y1="118" x2="200" y2="478"/>
+  <text class="shape" x="92" y="150" text-anchor="end">x⁽⁰⁾</text>
+  <text class="shape" x="92" y="166" text-anchor="end">[T, C]</text>
+  <text class="note" x="40" y="300" transform="rotate(-90 40 300)" text-anchor="middle">residual stream: shape never changes</text>
+
+  <!-- block frame -->
+  <rect x="120" y="140" width="570" height="310" rx="10" fill="none" stroke="#9c9c9c" stroke-width="1" stroke-dasharray="5 4"/>
+  <text class="note" x="682" y="160" text-anchor="end">block ℓ, repeated N times</text>
+
+  <!-- branch 1: attention -->
+  <path class="branch" d="M200,190 H246"/>
+  <rect class="op" x="248" y="172" width="70" height="36" rx="6"/>
+  <text class="lbl" x="283" y="195" text-anchor="middle">LN₁</text>
+  <path class="branch" d="M318,190 H344" marker-end="url(#arrb)"/>
+  <rect class="op" x="346" y="172" width="150" height="36" rx="6"/>
+  <text class="lbl" x="421" y="195" text-anchor="middle">attention</text>
+  <path class="branch" d="M496,190 H522" marker-end="url(#arrb)"/>
+  <rect class="gate" x="524" y="172" width="80" height="36" rx="18"/>
+  <text class="math" x="564" y="195" text-anchor="middle">× α_attn</text>
+  <path class="branch" d="M604,190 H630 V260 H214" marker-end="url(#arrb)"/>
+  <circle cx="200" cy="260" r="12" fill="#ffffff" stroke="#191919" stroke-width="1.5"/>
+  <text x="200" y="265" text-anchor="middle" font-size="16">+</text>
+  <text class="note" x="421" y="230" text-anchor="middle">across positions, causally masked</text>
+
+  <!-- branch 2: MLP -->
+  <path class="branch" d="M200,320 H246"/>
+  <rect class="op" x="248" y="302" width="70" height="36" rx="6"/>
+  <text class="lbl" x="283" y="325" text-anchor="middle">LN₂</text>
+  <path class="branch" d="M318,320 H344" marker-end="url(#arrb)"/>
+  <rect class="op" x="346" y="302" width="150" height="36" rx="6"/>
+  <text class="lbl" x="421" y="325" text-anchor="middle">MLP  C → 4C → C</text>
+  <path class="branch" d="M496,320 H522" marker-end="url(#arrb)"/>
+  <rect class="gate" x="524" y="302" width="80" height="36" rx="18"/>
+  <text class="math" x="564" y="325" text-anchor="middle">× α_mlp</text>
+  <path class="branch" d="M604,320 H630 V400 H214" marker-end="url(#arrb)"/>
+  <circle cx="200" cy="400" r="12" fill="#ffffff" stroke="#191919" stroke-width="1.5"/>
+  <text x="200" y="405" text-anchor="middle" font-size="16">+</text>
+  <text class="note" x="421" y="360" text-anchor="middle">per position, nonlinear</text>
+
+  <text class="note" x="682" y="436" text-anchor="end">α starts at 0: every block begins as the identity</text>
+
+  <!-- output -->
+  <line x1="200" y1="478" x2="200" y2="490" stroke="#191919" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text class="shape" x="92" y="470" text-anchor="end">x⁽ᴺ⁾</text>
+  <rect class="box" x="140" y="492" width="120" height="36" rx="6"/>
+  <text class="lbl" x="200" y="515" text-anchor="middle">LN_f</text>
+  <line x1="200" y1="528" x2="200" y2="550" stroke="#191919" stroke-width="1.5" marker-end="url(#arr)"/>
+  <rect class="box" x="140" y="552" width="120" height="36" rx="6"/>
+  <text class="lbl" x="200" y="575" text-anchor="middle">W_out</text>
+  <line x1="260" y1="570" x2="330" y2="570" stroke="#191919" stroke-width="1.5" marker-end="url(#arr)"/>
+  <text class="lbl" x="338" y="575">logits z</text>
+  <text class="shape" x="404" y="575">[T, V]</text>
+  <text class="note" x="338" y="598">softmax and cross-entropy against</text>
+  <text class="note" x="338" y="613">the next token, as for the bigram</text>
+</svg>
