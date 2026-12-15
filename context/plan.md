@@ -8,7 +8,7 @@
 Milestones are sequential. Each is independently runnable and independently
 instructive. Do not start the next before the previous passes its tests.
 
-State on 2026-12-15: **M1 to M4 done, plus the M3.5 consolidation**
+State on 2026-12-15: **M1 to M5 done, plus the M3.5 consolidation**
 ([history/m3-5-consolidation.md](history/m3-5-consolidation.md)). M1: 2.35
 bytes/token on 11 MB of German news. M2: XOR converges, gradients verified
 numerically. M3: bigram val loss 4.58 against a unigram baseline of 6.20.
@@ -16,8 +16,9 @@ M3.5: one shared `clean()`, token-id serialisation merged, a `LanguageModel`
 trait shared by every model, and design.md written. M4: transformer val loss
 3.953 after 1500 steps (C = 256, 4 layers, T = 64); the same model without
 blocks reaches 4.552, so the blocks are worth 0.60 nats
-([history/m4-transformer.md](history/m4-transformer.md)). Next up is M5,
-the CLI.
+([history/m4-transformer.md](history/m4-transformer.md)). M5: the `pllm`
+binary with `tokenize`, `train` and `generate`, checkpoints that reload to
+identical text ([history/m5-cli.md](history/m5-cli.md)). Next up is M6.
 
 ---
 
@@ -234,12 +235,12 @@ careful warmup.
 
 ### Definition of done
 
-- [ ] `pllm tokenize` — train on a corpus, write the merge table, print stats
-- [ ] `pllm train` — write checkpoints, progress bar, val loss
-- [ ] `pllm generate --prompt "..."` — load a checkpoint, print text
-- [ ] Checkpoints save and reload; a freshly loaded one generates identically
+- [x] `pllm tokenize` — train on a corpus, write the merge table, print stats
+- [x] `pllm train` — write checkpoints, progress bar, val loss
+- [x] `pllm generate --prompt "..."` — load a checkpoint, print text
+- [x] Checkpoints save and reload; a freshly loaded one generates identically
       at the same seed
-- [ ] No decision in the CLI that would have deserved a test
+- [x] No decision in the CLI that would have deserved a test
 
 ### What you will observe
 

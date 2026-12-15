@@ -229,3 +229,54 @@ the backward pass is needed.
 after two AdamW steps. `layer_norm_passes_the_gradient_on` checks the
 LayerNorm gradient directly. Any future candle op should go through the
 same check before it goes into the model.
+
+---
+
+## D9 — Checkpoint format: a directory of three plain files
+
+**Status:** decided, M5.
+
+**Decision.** A checkpoint is a directory:
+
+```text
+config.txt           "pllm checkpoint v1", then key value lines
+weights.safetensors  every Var in the VarMap, by name
+merges.txt           the merge table, as written by pllm tokenize
+```
+
+`config.txt` holds the six `Config` fields (D4) and, separately, where in
+training the checkpoint was taken: `step`, `train_loss`, `val_loss`. Training
+writes `OUT/last` at every evaluation and `OUT/best` at every new val
+minimum.
+
+**Why each part.**
+
+- **Version header.** Same as `pllm bpe v1` and `pllm ids v1`. A changed key
+  set gets v2, and an old checkpoint is rejected instead of misread.
+- **Strict keys.** A missing, unknown or duplicate key is an error, never a
+  default. A default for a missing `block_size` would build a model whose
+  position table does not match the weights.
+- **The merge table travels with the weights.** Token ids only mean
+  something under the table that made them. A checkpoint paired with
+  another table would load without complaint and generate nonsense. `load`
+  also checks the table's vocab against `vocab_size`. Same lesson as
+  `clean()` in M3.
+- **safetensors.** candle's `VarMap::save`/`load` speak it, so there is no
+  code of our own to get wrong. `VarMap::load` errors on a missing name or a
+  shape mismatch, so a config/weights disagreement cannot load partially.
+- **Plain text for the config, parsed by hand.** serde is not on the
+  allowlist, and nine `key value` lines do not need it. `cat config.txt`
+  tells you what you have.
+- **`last/` and `best/`.** The last checkpoint is not always the best: M3's
+  val loss rose again after step 1500. Keeping both costs one extra write
+  per improvement.
+
+**Alternatives not taken.**
+
+- *One file* (weights plus metadata in the safetensors header): saves a
+  directory, but hides the config from `cat` and couples us to candle's
+  metadata API.
+- *Optimizer state for resuming*: AdamW's moments are not saved. A resume
+  without them behaves like a restart with a learning-rate shock, which is
+  worse than no resume. Resuming is not in M5's scope.
+- *Checkpoints named by step*: unbounded disk use for no use case yet.
