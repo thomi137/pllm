@@ -12,6 +12,7 @@
 - [The transformer](transformer.md)
 - [The transformer on real data](measuring.md)
 - [Generation: sampling](sampling.md)
+- [Running it: the command line](cli.md)
 - [What scales and what does not](scale.md)
 
 ---
