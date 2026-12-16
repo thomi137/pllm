@@ -10,6 +10,7 @@ use candle_core::{Device, IndexOp, Result, Tensor};
 use candle_nn::ops::softmax_last_dim;
 
 use crate::data::{BatchShape, Dataset, Rng, Split};
+use crate::sampling::{Sampling, argmax};
 
 /// Whether a forward pass is part of training or not.
 ///
@@ -58,15 +59,16 @@ pub trait LanguageModel {
         candle_nn::loss::cross_entropy(&logits, &targets)
     }
 
-    /// Continues `prompt` by `new_tokens` sampled tokens.
+    /// Continues `prompt` by `new_tokens` tokens, each drawn by `sampling`
+    /// (temperature, top-k, top-p; see [`Sampling`]).
     ///
-    /// `temperature` divides the logits before softmax: below 1 sharpens the
-    /// distribution towards the argmax, above 1 flattens it towards uniform.
+    /// Greedy (`temperature = 0`) takes the argmax of the logits and draws
+    /// nothing from `rng`.
     fn generate(
         &self,
         prompt: &[u32],
         new_tokens: usize,
-        temperature: f64,
+        sampling: &Sampling,
         rng: &mut Rng,
         device: &Device,
     ) -> Result<Vec<u32>> {
@@ -74,6 +76,7 @@ pub trait LanguageModel {
             !prompt.is_empty(),
             "need at least one token to continue from"
         );
+        sampling.validate()?;
         let mut out = prompt.to_vec();
 
         for _ in 0..new_tokens {
@@ -86,28 +89,16 @@ pub trait LanguageModel {
             // Every position predicts its successor; only the last one
             // predicts a token that does not exist yet.
             let logits = self.forward(&idx, Mode::Eval)?.i((0, t - 1))?; // [V]
-            let logits = (logits / temperature)?;
-            let probs: Vec<f32> = softmax_last_dim(&logits)?.to_vec1()?;
-
-            out.push(sample(&probs, rng));
+            if sampling.is_greedy() {
+                out.push(argmax(&logits.to_vec1()?));
+                continue;
+            }
+            let logits = (logits / sampling.temperature)?;
+            let probs: Vec<f32> = softmax_last_dim(&logits)?.to_vec1()?; // [V]
+            out.push(sampling.draw(&probs, rng));
         }
         Ok(out)
     }
-}
-
-/// Draws one index from a probability vector: walk the cumulative sum until it
-/// passes a uniform draw.
-fn sample(probs: &[f32], rng: &mut Rng) -> u32 {
-    let threshold = rng.unit() as f32;
-    let mut cumulative = 0.0;
-    for (i, &p) in probs.iter().enumerate() {
-        cumulative += p;
-        if cumulative >= threshold {
-            return i as u32;
-        }
-    }
-    // Only reachable when rounding leaves the sum a hair below the draw.
-    (probs.len() - 1) as u32
 }
 
 /// Mean loss over `batches` freshly sampled batches, for reporting.
@@ -137,15 +128,6 @@ pub fn estimate_loss(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sample_follows_the_cumulative_sum() {
-        // With all mass on index 2, every draw must land there.
-        let mut rng = Rng::new(5);
-        for _ in 0..50 {
-            assert_eq!(sample(&[0.0, 0.0, 1.0, 0.0], &mut rng), 2);
-        }
-    }
 
     /// Records the length of every context it is given, and predicts nothing
     /// useful — it exists to watch what `generate` feeds a model.
@@ -178,10 +160,84 @@ mod tests {
             seen: Default::default(),
         };
         let out = spy
-            .generate(&[1], 5, 1.0, &mut Rng::new(1), &Device::Cpu)
+            .generate(
+                &[1],
+                5,
+                &Sampling::default(),
+                &mut Rng::new(1),
+                &Device::Cpu,
+            )
             .unwrap();
 
         assert_eq!(out.len(), 6);
         assert_eq!(*spy.seen.borrow(), vec![1, 2, 3, 3, 3]);
+    }
+
+    /// Prefers "the last token + 1" (mod V) at every position, by a margin
+    /// of 2 nats over each of the other tokens: a known argmax, and still a
+    /// distribution with mass everywhere.
+    struct Counter {
+        vocab: usize,
+    }
+
+    impl LanguageModel for Counter {
+        fn forward(&self, idx: &Tensor, _mode: Mode) -> Result<Tensor> {
+            let (b, t) = idx.dims2()?;
+            let ids: Vec<u32> = idx.flatten_all()?.to_vec1()?;
+            let mut logits = vec![0f32; b * t * self.vocab];
+            for (pos, &id) in ids.iter().enumerate() {
+                let next = (id as usize + 1) % self.vocab;
+                logits[pos * self.vocab + next] = 2.0;
+            }
+            Tensor::from_vec(logits, (b, t, self.vocab), idx.device()) // [B, T, V]
+        }
+
+        fn block_size(&self) -> usize {
+            4
+        }
+    }
+
+    #[test]
+    fn greedy_follows_the_argmax_and_draws_nothing() {
+        let model = Counter { vocab: 5 };
+        let mut rng = Rng::new(21);
+        let out = model
+            .generate(&[3], 6, &Sampling::greedy(), &mut rng, &Device::Cpu)
+            .unwrap();
+        assert_eq!(out, vec![3, 4, 0, 1, 2, 3, 4]);
+        // The rng is where a fresh one with the same seed is: untouched.
+        assert_eq!(rng.unit(), Rng::new(21).unit());
+    }
+
+    #[test]
+    fn sampling_at_temperature_one_strays_from_the_argmax() {
+        // With p(argmax) = e^2 / (e^2 + 4) = 0.65, forty draws that all hit
+        // the argmax would be a sampler that is secretly greedy.
+        let model = Counter { vocab: 5 };
+        let out = model
+            .generate(
+                &[0],
+                40,
+                &Sampling::default(),
+                &mut Rng::new(2),
+                &Device::Cpu,
+            )
+            .unwrap();
+        let strays = out.windows(2).filter(|w| w[1] != (w[0] + 1) % 5).count();
+        assert!(strays > 0, "every draw was the argmax: {out:?}");
+    }
+
+    #[test]
+    fn generate_rejects_invalid_sampling() {
+        let model = Counter { vocab: 5 };
+        let bad = Sampling {
+            top_k: Some(0),
+            ..Sampling::default()
+        };
+        assert!(
+            model
+                .generate(&[0], 3, &bad, &mut Rng::new(1), &Device::Cpu)
+                .is_err()
+        );
     }
 }

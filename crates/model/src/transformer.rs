@@ -644,6 +644,7 @@ fn causal_mask(t: usize, device: &Device) -> Result<Tensor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sampling::Sampling;
     use candle_core::{D, DType, IndexOp};
     use candle_nn::VarMap;
 
@@ -1113,7 +1114,13 @@ mod tests {
         let cfg = small_cfg();
         let (gpt, _vm) = gpt(&cfg);
         let out = gpt
-            .generate(&[1], 3 * BLOCK, 1.0, &mut Rng::new(1), &Device::Cpu)
+            .generate(
+                &[1],
+                3 * BLOCK,
+                &Sampling::default(),
+                &mut Rng::new(1),
+                &Device::Cpu,
+            )
             .unwrap();
         assert_eq!(out.len(), 1 + 3 * BLOCK);
         assert!(out.iter().all(|&t| (t as usize) < cfg.vocab_size));
@@ -1423,8 +1430,14 @@ mod tests {
         assert_eq!(loss(&plain), loss(&dropped), "estimate_loss runs in Train");
 
         let sample = |m: &Gpt| {
-            m.generate(&[1], 20, 1.0, &mut Rng::new(9), &Device::Cpu)
-                .unwrap()
+            m.generate(
+                &[1],
+                20,
+                &Sampling::default(),
+                &mut Rng::new(9),
+                &Device::Cpu,
+            )
+            .unwrap()
         };
         assert_eq!(sample(&plain), sample(&dropped), "generate runs in Train");
     }

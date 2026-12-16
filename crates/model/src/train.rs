@@ -3,6 +3,7 @@
 //! Kept apart from `transformer::Config` on purpose: these change from run
 //! to run and are not needed to load a checkpoint (design.md D4).
 
+use std::io::Write;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
@@ -138,6 +139,58 @@ pub fn train(
     Ok(last)
 }
 
+/// First line of a run log: the columns of [`log_line`].
+pub const LOG_HEADER: &str = "step,train,val,secs_per_step";
+
+/// One CSV row for a report that carries losses, `None` between evaluations.
+///
+/// Full precision on purpose: the log is the raw data behind the book's
+/// figures, and rounding belongs to whoever draws them.
+pub fn log_line(report: &StepReport) -> Option<String> {
+    let l = report.losses?;
+    Some(format!(
+        "{},{},{},{}",
+        report.step, l.train, l.val, report.secs_per_step
+    ))
+}
+
+/// Writes every evaluation of a run to a CSV file (M6), so that a sweep is
+/// a loop over `pllm train` and its curves can be drawn afterwards.
+///
+/// Each row is written and flushed as it comes: an interrupted run keeps
+/// everything it measured.
+///
+/// Without a path it is a log that writes nothing, so the caller records
+/// unconditionally instead of branching on whether a log was asked for.
+pub struct RunLog {
+    file: Option<std::fs::File>,
+}
+
+impl RunLog {
+    /// Creates (or truncates) `path` and writes the header; `None` logs
+    /// nothing.
+    pub fn create(path: Option<&std::path::Path>) -> Result<Self> {
+        let Some(path) = path else {
+            return Ok(RunLog { file: None });
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(candle_core::Error::wrap)?;
+        }
+        let mut file = std::fs::File::create(path).map_err(candle_core::Error::wrap)?;
+        writeln!(file, "{LOG_HEADER}").map_err(candle_core::Error::wrap)?;
+        Ok(RunLog { file: Some(file) })
+    }
+
+    /// Call from `train`'s `on_step`. Does nothing between evaluations.
+    pub fn record(&mut self, report: &StepReport) -> Result<()> {
+        if let (Some(file), Some(line)) = (&mut self.file, log_line(report)) {
+            writeln!(file, "{line}").map_err(candle_core::Error::wrap)?;
+            file.flush().map_err(candle_core::Error::wrap)?;
+        }
+        Ok(())
+    }
+}
+
 /// Learning rate at `step`, with an optional linear warmup.
 ///
 /// For the first `warmup_steps` steps the rate climbs linearly from
@@ -192,6 +245,42 @@ mod tests {
             eval_batches: 2,
             batch: 4,
             ..TrainSettings::default()
+        }
+    }
+
+    #[test]
+    fn log_has_one_row_per_evaluation() {
+        let path = std::env::temp_dir().join(format!("pllm-runlog-{}.csv", std::process::id()));
+        let (model, varmap, data) = toy();
+        let mut log = RunLog::create(Some(&path)).unwrap();
+        train(
+            &model,
+            &varmap,
+            &data,
+            &toy_settings(12),
+            &Device::Cpu,
+            |r| {
+                log.record(r)?;
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        drop(log);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], LOG_HEADER);
+        // Evaluations at 0, 5, 10 and the last step, 12.
+        let steps: Vec<&str> = lines[1..]
+            .iter()
+            .map(|l| l.split(',').next().unwrap())
+            .collect();
+        assert_eq!(steps, vec!["0", "5", "10", "12"]);
+        for l in &lines[1..] {
+            let cols: Vec<f64> = l.split(',').map(|c| c.parse().unwrap()).collect();
+            assert_eq!(cols.len(), 4);
+            assert!(cols[1] > 0.0 && cols[2] > 0.0, "losses are positive: {l}");
         }
     }
 

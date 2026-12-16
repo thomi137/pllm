@@ -5,6 +5,7 @@
 // Arguments: [steps=3000] [corpus] [merge table] [lr=0.05]
 use candle_core::Device;
 use candle_nn::{AdamW, Optimizer, ParamsAdamW};
+use pllm_model::Sampling;
 use pllm_model::bigram::new_on_cpu;
 use pllm_model::data::{BatchShape, Dataset, Rng, Split, uniform_baseline, unigram_baseline};
 use pllm_model::lm::Mode;
@@ -68,7 +69,13 @@ fn main() -> candle_core::Result<()> {
     // Sampling at three temperatures, from the same trained weights.
     let prompt = bpe.encode("Der");
     for temperature in [0.5, 1.0, 1.4] {
-        let ids = model.generate(&prompt, 120, temperature, &mut rng, &device)?;
+        let ids = model.generate(
+            &prompt,
+            120,
+            &Sampling::with_temperature(temperature),
+            &mut rng,
+            &device,
+        )?;
         println!(
             "\ntemperature {temperature}:\n  {}",
             bpe.decode(&ids).replace('\n', " ")

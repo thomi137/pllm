@@ -77,6 +77,7 @@ mod tests {
     use super::*;
     use crate::data::{BatchShape, Dataset, Rng, Split, uniform_baseline};
     use crate::lm::estimate_loss;
+    use crate::sampling::Sampling;
     use candle_nn::{AdamW, Optimizer, ParamsAdamW};
 
     #[test]
@@ -207,7 +208,7 @@ mod tests {
         let (model, _vm) = new_on_cpu(16).unwrap();
         let mut rng = Rng::new(11);
         let out = model
-            .generate(&[3], 20, 1.0, &mut rng, &Device::Cpu)
+            .generate(&[3], 20, &Sampling::default(), &mut rng, &Device::Cpu)
             .unwrap();
 
         assert_eq!(out.len(), 21);
@@ -219,10 +220,22 @@ mod tests {
     fn same_seed_generates_the_same_text() {
         let (model, _vm) = new_on_cpu(16).unwrap();
         let a = model
-            .generate(&[1], 30, 1.0, &mut Rng::new(42), &Device::Cpu)
+            .generate(
+                &[1],
+                30,
+                &Sampling::default(),
+                &mut Rng::new(42),
+                &Device::Cpu,
+            )
             .unwrap();
         let b = model
-            .generate(&[1], 30, 1.0, &mut Rng::new(42), &Device::Cpu)
+            .generate(
+                &[1],
+                30,
+                &Sampling::default(),
+                &mut Rng::new(42),
+                &Device::Cpu,
+            )
             .unwrap();
         assert_eq!(a, b);
     }
