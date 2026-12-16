@@ -7,6 +7,8 @@ pub mod bigram;
 pub mod checkpoint;
 pub mod data;
 pub mod lm;
+pub mod metrics;
+pub mod sampling;
 pub mod train;
 pub mod transformer;
 
@@ -16,7 +18,8 @@ pub use candle_nn::VarMap;
 pub use checkpoint::{Checkpoint, Checkpointer, generate_text};
 pub use data::{Dataset, Rng, Split, VAL_FRACTION};
 pub use lm::{LanguageModel, Mode, estimate_loss};
-pub use train::{Losses, StepReport, TrainSettings, train};
+pub use sampling::Sampling;
+pub use train::{Losses, RunLog, StepReport, TrainSettings, train};
 pub use transformer::{Config, Gpt};
 
 use candle_core::{DType, Result};

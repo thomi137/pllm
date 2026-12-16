@@ -195,8 +195,10 @@ still stopped, so it measured a frozen model.
 $C$-dimensional vector can only produce log-probability matrices of rank
 about $C + 1$ (Yang et al. 2018). At $C = 256$ against $V = 1156$ that is a
 real restriction in principle. Here it is not visible: the zero-block model
-at $C = 256$ matches a full $V \times V$ bigram. Whether it binds in the
-four-block model has not been measured.
+at $C = 256$ matches a full $V \times V$ bigram. The width sweep in
+[Experiments, E3](experiments.md#e3-does-width-limit-the-output) later
+measured the zero-block case: the limit binds below $C = 256$ and not above
+it. Whether it binds in the four-block model has still not been measured.
 
 **How fast it could run.** One step takes 2.2 s on an eight-core laptop
 CPU. During training the process keeps on average 1.8 of 16 logical cores

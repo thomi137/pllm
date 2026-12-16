@@ -25,6 +25,7 @@ use candle_nn::{VarBuilder, VarMap};
 use pllm_tokenizer::Bpe;
 
 use crate::lm::LanguageModel;
+use crate::sampling::Sampling;
 use crate::train::{Losses, StepReport};
 use crate::transformer::{Config, Gpt};
 
@@ -228,26 +229,24 @@ impl<'a> Checkpointer<'a> {
 /// Continues `prompt` by `new_tokens` tokens and returns the whole text.
 ///
 /// The prompt is encoded with the checkpoint's own merge table. An empty
-/// prompt is an error: there is no token to continue from.
+/// prompt is an error: there is no token to continue from. `sampling` is
+/// checked by `generate` ([`Sampling::validate`]).
 pub fn generate_text(
     ckpt: &Checkpoint,
     prompt: &str,
     new_tokens: usize,
-    temperature: f64,
+    sampling: &Sampling,
     seed: u64,
     device: &Device,
 ) -> Result<String> {
     if prompt.is_empty() {
         candle_core::bail!("the prompt is empty: there is no token to continue from");
     }
-    if temperature <= 0.0 {
-        candle_core::bail!("temperature {temperature} must be above 0");
-    }
     let ids = ckpt.bpe.encode(prompt);
     let mut rng = crate::data::Rng::new(seed);
     let out = ckpt
         .model
-        .generate(&ids, new_tokens, temperature, &mut rng, device)?;
+        .generate(&ids, new_tokens, sampling, &mut rng, device)?;
     Ok(ckpt.bpe.decode(&out))
 }
 
@@ -362,11 +361,11 @@ mod tests {
             bpe: bpe(),
             meta: meta(),
         };
-        let x = generate_text(&fresh, "der", 30, 1.0, 7, &Device::Cpu).unwrap();
-        let y = generate_text(&ckpt, "der", 30, 1.0, 7, &Device::Cpu).unwrap();
+        let x = generate_text(&fresh, "der", 30, &Sampling::default(), 7, &Device::Cpu).unwrap();
+        let y = generate_text(&ckpt, "der", 30, &Sampling::default(), 7, &Device::Cpu).unwrap();
         assert_eq!(x, y);
         // Not trivially equal: a different seed gives different text.
-        let z = generate_text(&ckpt, "der", 30, 1.0, 8, &Device::Cpu).unwrap();
+        let z = generate_text(&ckpt, "der", 30, &Sampling::default(), 8, &Device::Cpu).unwrap();
         assert_ne!(y, z);
     }
 
@@ -433,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn generate_text_rejects_an_empty_prompt_and_zero_temperature() {
+    fn generate_text_rejects_an_empty_prompt_and_a_negative_temperature() {
         let cfg = cfg();
         let (model, varmap) = new_model(&cfg);
         let ckpt = Checkpoint {
@@ -442,7 +441,17 @@ mod tests {
             bpe: bpe(),
             meta: meta(),
         };
-        assert!(generate_text(&ckpt, "", 5, 1.0, 1, &Device::Cpu).is_err());
-        assert!(generate_text(&ckpt, "der", 5, 0.0, 1, &Device::Cpu).is_err());
+        assert!(generate_text(&ckpt, "", 5, &Sampling::default(), 1, &Device::Cpu).is_err());
+        assert!(
+            generate_text(
+                &ckpt,
+                "der",
+                5,
+                &Sampling::with_temperature(-1.0),
+                1,
+                &Device::Cpu
+            )
+            .is_err()
+        );
     }
 }

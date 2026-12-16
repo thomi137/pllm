@@ -26,6 +26,7 @@
 // reproducible either way: candle cannot seed its CPU RNG.
 use std::ops::ControlFlow;
 
+use pllm_model::Sampling;
 use pllm_model::data::{uniform_baseline, unigram_baseline};
 use pllm_model::{
     Config, Dataset, Device, LanguageModel, Rng, TrainSettings, VAL_FRACTION, load_corpus, new_gpt,
@@ -115,7 +116,13 @@ fn main() -> candle_core::Result<()> {
     let mut rng = Rng::new(1234);
     let prompt = bpe.encode("Der");
     for temperature in [0.5, 1.0, 1.4] {
-        let ids = model.generate(&prompt, 120, temperature, &mut rng, &device)?;
+        let ids = model.generate(
+            &prompt,
+            120,
+            &Sampling::with_temperature(temperature),
+            &mut rng,
+            &device,
+        )?;
         println!(
             "\ntemperature {temperature}:\n  {}",
             bpe.decode(&ids).replace('\n', " ")

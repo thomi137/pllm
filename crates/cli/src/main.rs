@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use pllm_model::{
-    Checkpointer, Config, Dataset, Device, TrainSettings, VAL_FRACTION, checkpoint, generate_text,
-    load_corpus, new_gpt, train,
+    Checkpointer, Config, Dataset, Device, RunLog, Sampling, TrainSettings, VAL_FRACTION,
+    checkpoint, generate_text, load_corpus, new_gpt, train,
 };
 use pllm_tokenizer::{Bpe, clean};
 
@@ -56,6 +56,9 @@ enum Command {
         /// Checkpoint directory.
         #[arg(long, default_value = "ckpt")]
         out: PathBuf,
+        /// Also write every evaluation to this CSV file (step,train,val,secs_per_step).
+        #[arg(long)]
+        log: Option<PathBuf>,
         #[arg(long, default_value_t = TrainSettings::default().steps)]
         steps: usize,
         #[arg(long, default_value_t = TrainSettings::default().lr)]
@@ -94,8 +97,16 @@ enum Command {
         /// Tokens to sample after the prompt.
         #[arg(long, default_value_t = 200)]
         tokens: usize,
+        /// Divides the logits before the softmax. 0 = greedy (always the
+        /// most probable token).
         #[arg(long, default_value_t = 0.8)]
         temperature: f64,
+        /// Keep only the k most probable tokens before drawing.
+        #[arg(long)]
+        top_k: Option<usize>,
+        /// Keep the smallest set of most probable tokens whose mass reaches p.
+        #[arg(long)]
+        top_p: Option<f64>,
         #[arg(long, default_value_t = 1234)]
         seed: u64,
     },
@@ -112,6 +123,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             corpus,
             merges_file,
             out,
+            log,
             steps,
             lr,
             warmup,
@@ -140,15 +152,29 @@ fn main() -> Result<(), Box<dyn Error>> {
                 n_layer,
                 dropout,
             };
-            run_training(&corpus, &merges_file, &out, &settings, &shape)
+            run_training(
+                &corpus,
+                &merges_file,
+                &out,
+                log.as_deref(),
+                &settings,
+                &shape,
+            )
         }
         Command::Generate {
             checkpoint,
             prompt,
             tokens,
             temperature,
+            top_k,
+            top_p,
             seed,
         } => {
+            let sampling = Sampling {
+                temperature,
+                top_k,
+                top_p,
+            };
             let device = Device::Cpu;
             let ckpt = checkpoint::load(&checkpoint, &device)?;
             let m = ckpt.meta;
@@ -158,7 +184,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 m.step,
                 m.losses.val
             );
-            let text = generate_text(&ckpt, &prompt, tokens, temperature, seed, &device)?;
+            let text = generate_text(&ckpt, &prompt, tokens, &sampling, seed, &device)?;
             println!("{text}");
             Ok(())
         }
@@ -200,6 +226,7 @@ fn run_training(
     corpus: &Path,
     merges_file: &Path,
     out: &Path,
+    log: Option<&Path>,
     settings: &TrainSettings,
     shape: &Shape,
 ) -> Result<(), Box<dyn Error>> {
@@ -227,6 +254,7 @@ fn run_training(
         "{bar:40} {pos}/{len} {msg} eta {eta}",
     )?);
     let mut checkpointer = Checkpointer::new(out, &bpe);
+    let mut run_log = RunLog::create(log)?;
     train(&model, &varmap, &data, settings, &device, |report| {
         bar.set_position(report.step as u64 + 1);
         bar.set_message(format!("{:.2} s/step", report.secs_per_step));
@@ -241,6 +269,7 @@ fn run_training(
             });
         }
         checkpointer.record(report, &cfg, &varmap)?;
+        run_log.record(report)?;
         Ok(ControlFlow::Continue(()))
     })?;
     bar.finish();

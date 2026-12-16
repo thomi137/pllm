@@ -10,7 +10,7 @@ This repo separates four layers. Respect the boundaries — put changes in the r
 |------|-------|--------|
 | [context/intent.md](context/intent.md) | The *why* and *what*: purpose, success criteria, non-goals, milestones, constraints | Exists — **source of truth for scope** |
 | [context/design.md](context/design.md) | The *how*: design decisions and their rationale | Exists |
-| [context/plan.md](context/plan.md) | The ordered work queue, milestone by milestone | Exists — M1 to M3 done, M4 next |
+| [context/plan.md](context/plan.md) | The ordered work queue, milestone by milestone | Exists — M1 to M6 done |
 | `CLAUDE.md` (this file) | Agent operating rules | — |
 
 **Read [context/intent.md](context/intent.md) in full before proposing work, adding a dependency, or starting a milestone.** If code and intent.md disagree, intent.md wins — or intent.md gets updated first, deliberately. The rules below are the subset that must apply on every turn without re-reading it.

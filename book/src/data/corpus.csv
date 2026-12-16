@@ -1,0 +1,9 @@
+label,checkpoint,val_bytes,val_tokens,val_words,bytes_per_token,tokens_per_word,val_loss,bits_per_byte,unigram_bits_per_byte
+de,out/m6/ckpt/depth-L0-a/best,1098937,416472,154882,2.6387,2.6890,4.5610,2.4937,3.3876
+de,out/m6/ckpt/depth-L0-b/best,1098937,416472,154882,2.6387,2.6890,4.5734,2.5005,3.3876
+de,out/m6/ckpt/depth-L4-a/best,1098937,416472,154882,2.6387,2.6890,3.9950,2.1843,3.3876
+de,out/m6/ckpt/depth-L4-b/best,1098937,416472,154882,2.6387,2.6890,3.9676,2.1693,3.3876
+en,out/m6/ckpt/en-L0-a/best,1205653,462024,200185,2.6095,2.3080,4.5682,2.5256,3.3852
+en,out/m6/ckpt/en-L0-b/best,1205653,462024,200185,2.6095,2.3080,4.5646,2.5236,3.3852
+en,out/m6/ckpt/en-L4-a/best,1205653,462024,200185,2.6095,2.3080,3.9283,2.1718,3.3852
+en,out/m6/ckpt/en-L4-b/best,1205653,462024,200185,2.6095,2.3080,3.9132,2.1635,3.3852

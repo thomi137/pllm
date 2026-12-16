@@ -65,9 +65,12 @@ start the next before the previous passes its tests.
 | M3 | Bigram model | Full training loop on tensors; loss decreases; generates (bad) text |
 | M4 | Transformer | Multi-head causal attention, MLP, LayerNorm, residuals, AdamW; val loss beats M3 |
 | M5 | CLI | `tokenize`, `train`, `generate` subcommands; checkpoints save and reload |
+| M6 | Sampling and experiments | Greedy, temperature, top-k, top-p; each experiment written up in the book with its number, figure and conclusion |
+| M7 | Resuming a run | A training run stopped at a checkpoint continues to the same result as one that never stopped |
+| M8 | N-gram models | A counting n-gram model trained and measured through the same CLI; the model kind is chosen at train time and read back from the checkpoint |
 
 M2 is deliberately thrown away after it teaches its lesson. It is not a
-dependency of M3–M5.
+dependency of M3 onwards.
 
 ## 6. Architecture intent
 
@@ -115,8 +118,9 @@ is recorded in `design.md`. Do not revisit it here.
 
 - ~~Which corpus?~~ **Settled 2026-09-15: German.** `deu_news_2025_100K`
   (Leipzig), 11 MB, in `data/`. Measured at 2.35 bytes/token with 500 merges.
-  An English comparison is still worth running (M6), but the project's corpus
-  is German.
+  The English comparison ran in M6 (book, *Experiments*, E4): at four blocks
+  both languages cost the same bits per byte. The project's corpus stays
+  German.
 - ~~Positional encoding: learned or sinusoidal?~~ **Settled 2026-12-09:
   learned**, as in GPT-2. Rationale in [design.md](design.md) (D2);
   sinusoidal stays a candidate M6 experiment.
