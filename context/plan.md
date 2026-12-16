@@ -1,4 +1,4 @@
-# Plan — M1 to M6
+# Plan — M1 to M8
 
 > **Layer:** The ordered work queue. The *why* lives in [intent.md](intent.md),
 > design decisions in `design.md`, agent rules in `../CLAUDE.md`. If this file
@@ -18,7 +18,9 @@ trait shared by every model, and design.md written. M4: transformer val loss
 blocks reaches 4.552, so the blocks are worth 0.60 nats
 ([history/m4-transformer.md](history/m4-transformer.md)). M5: the `pllm`
 binary with `tokenize`, `train` and `generate`, checkpoints that reload to
-identical text ([history/m5-cli.md](history/m5-cli.md)). Next up is M6.
+identical text ([history/m5-cli.md](history/m5-cli.md)). M6 in progress
+since 2026-12-16; M7 (resume) and M8 (n-grams) added to intent.md the same
+day.
 
 ---
 
@@ -251,22 +253,39 @@ in `model` or `tokenizer`. The CLI is the litmus test for the seams below it.
 
 ## M6 — Sampling and experiments
 
-**Crates:** `model`, `cli`.
-
-> Not in intent.md §5, where the milestones end at M5. This one should either
-> be added to intent.md or dropped — decide deliberately.
+**Crates:** `model`, `cli`. Write-ups in the book.
 
 **Goal:** Understand how much of perceived model behaviour is the *sampler*,
-and answer the open questions in §9 empirically.
+and answer open questions with measurements instead of taste.
 
 ### Definition of done
 
-- [ ] Temperature, top-k and top-p (nucleus) as sampling options
-- [ ] Greedy vs sampling comparable on the same checkpoint
-- [ ] Corpus comparison German/English: tokens per word, compression, val
-      loss side by side
-- [ ] A short note per experiment in `design.md` — the number plus the
-      conclusion
+- [ ] `Sampling { temperature, top_k, top_p }` in `model/src/sampling.rs`;
+      temperature 0 is greedy. `pllm generate --top-k --top-p`
+- [ ] Measures in `model/src/metrics.rs`: loss against temperature, share of
+      repeated n-grams, bits per byte
+- [ ] `pllm train --log run.csv`: every evaluation as a CSV row, so a sweep
+      is a loop over `pllm train`
+- [ ] Every configuration run twice; a difference counts only above twice
+      the pooled noise (design.md D6)
+- [ ] Each experiment is a section of the book's *Experiments* page, an
+      unnumbered chapter next to *References*: question, setup, number,
+      figure, conclusion, caveat. The raw CSVs sit next to the figures in
+      `book/src/data/`. design.md only records decisions a result changes
+
+### Experiments
+
+| # | Question | Runs |
+|---|----------|------|
+| E1 | Temperature: where is the loss lowest, and when does text start looping? | one checkpoint, no training |
+| E2 | Truncation: how many tokens does the top-p = 0.9 nucleus hold? | one checkpoint, no training |
+| E3 | Width at 0 layers, C = 32 … 512: is the softmax bottleneck real? | 10 runs, 1500 steps |
+| E4 | German against English: bytes/token, tokens/word, val loss, bits per byte | 4 English runs plus the German ones |
+| E5 | Depth, n_layer = 0, 1, 2, 4: what does each block add? | 8 runs, 1500 steps |
+
+E3 settles M4's "suspected, not shown"
+([history/m4-transformer.md](history/m4-transformer.md)). E4 answers the
+English comparison left open in intent.md §9.
 
 ### What you will observe
 
@@ -274,4 +293,53 @@ Temperature 0 loops on itself, temperature 1.4 dissolves into noise. The same
 model looks like two different ones depending on the sampler — which is why
 model comparisons without stated sampling parameters are worthless.
 
-The corpus comparison answers §9 with numbers instead of taste.
+Per-token losses of two tokenizers are not comparable: the corpus comparison
+needs bits per byte.
+
+---
+
+## M7 — Resuming a run
+
+**Crates:** `model`, `cli`.
+
+**Goal:** Stop a long run and continue it later without changing the result.
+
+### Definition of done
+
+- [ ] A checkpoint carries what a continuation needs beyond the weights:
+      AdamW's moments, the step, the batch sampler's RNG state
+- [ ] `pllm train --resume <checkpoint>` continues from there
+- [ ] Test: N steps, stop, resume to 2N gives the same weights as 2N
+      without stopping
+
+### What you will observe
+
+The weights alone are not the training state. AdamW keeps two running
+averages per parameter, and restarting them at zero is a different
+optimiser for its first few hundred steps.
+
+---
+
+## M8 — N-gram models
+
+**Crates:** `model`, `cli`.
+
+**Goal:** The counting baseline between the bigram and the transformer, and
+a CLI that can train and load more than one kind of model.
+
+### Definition of done
+
+- [ ] A counting n-gram model (no gradient descent) with smoothing, behind
+      the `LanguageModel` trait, so loss, estimate and sampler stay shared
+- [ ] The model kind is chosen at `pllm train` and written into the
+      checkpoint; `generate` reads it from there, never from a flag
+- [ ] The choice between kinds is made in one place below the CLI — a glue
+      layer, if the CLI would otherwise start branching on the kind
+- [ ] Val loss for n = 2, 3, 4, 5 against the transformer, in the book
+
+### What you will observe
+
+Expected, not yet measured: counting improves from n = 2 to 3 and then
+stalls or gets worse, because most long n-grams in the val set never
+occurred in training and smoothing has to guess. The transformer is not
+limited to contexts it has seen verbatim.

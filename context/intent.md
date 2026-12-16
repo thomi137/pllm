@@ -65,9 +65,12 @@ start the next before the previous passes its tests.
 | M3 | Bigram model | Full training loop on tensors; loss decreases; generates (bad) text |
 | M4 | Transformer | Multi-head causal attention, MLP, LayerNorm, residuals, AdamW; val loss beats M3 |
 | M5 | CLI | `tokenize`, `train`, `generate` subcommands; checkpoints save and reload |
+| M6 | Sampling and experiments | Greedy, temperature, top-k, top-p; each experiment written up in the book with its number, figure and conclusion |
+| M7 | Resuming a run | A training run stopped at a checkpoint continues to the same result as one that never stopped |
+| M8 | N-gram models | A counting n-gram model trained and measured through the same CLI; the model kind is chosen at train time and read back from the checkpoint |
 
 M2 is deliberately thrown away after it teaches its lesson. It is not a
-dependency of M3–M5.
+dependency of M3 onwards.
 
 ## 6. Architecture intent
 
