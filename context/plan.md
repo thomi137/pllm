@@ -8,7 +8,7 @@
 Milestones are sequential. Each is independently runnable and independently
 instructive. Do not start the next before the previous passes its tests.
 
-State on 2026-12-15: **M1 to M5 done, plus the M3.5 consolidation**
+State on 2026-12-16: **M1 to M6 done, plus the M3.5 consolidation**
 ([history/m3-5-consolidation.md](history/m3-5-consolidation.md)). M1: 2.35
 bytes/token on 11 MB of German news. M2: XOR converges, gradients verified
 numerically. M3: bigram val loss 4.58 against a unigram baseline of 6.20.
@@ -18,9 +18,13 @@ trait shared by every model, and design.md written. M4: transformer val loss
 blocks reaches 4.552, so the blocks are worth 0.60 nats
 ([history/m4-transformer.md](history/m4-transformer.md)). M5: the `pllm`
 binary with `tokenize`, `train` and `generate`, checkpoints that reload to
-identical text ([history/m5-cli.md](history/m5-cli.md)). M6 in progress
-since 2026-12-16; M7 (resume) and M8 (n-grams) added to intent.md the same
-day.
+identical text ([history/m5-cli.md](history/m5-cli.md)). M6, 2026-12-16:
+greedy, top-k and top-p sampling, `train --log`, and five experiments in
+the book's *Experiments* page; the model is calibrated at τ = 1, the
+softmax bottleneck binds below C = 256 at zero blocks, German and English
+cost the same bits per byte
+([history/m6-experiments.md](history/m6-experiments.md)). M7 (resume) and
+M8 (n-grams) were added to intent.md the same day.
 
 ---
 
@@ -260,18 +264,19 @@ and answer open questions with measurements instead of taste.
 
 ### Definition of done
 
-- [ ] `Sampling { temperature, top_k, top_p }` in `model/src/sampling.rs`;
+- [x] `Sampling { temperature, top_k, top_p }` in `model/src/sampling.rs`;
       temperature 0 is greedy. `pllm generate --top-k --top-p`
-- [ ] Measures in `model/src/metrics.rs`: loss against temperature, share of
+- [x] Measures in `model/src/metrics.rs`: loss against temperature, share of
       repeated n-grams, bits per byte
-- [ ] `pllm train --log run.csv`: every evaluation as a CSV row, so a sweep
+- [x] `pllm train --log run.csv`: every evaluation as a CSV row, so a sweep
       is a loop over `pllm train`
-- [ ] Every configuration run twice; a difference counts only above twice
+- [x] Every configuration run twice; a difference counts only above twice
       the pooled noise (design.md D6)
-- [ ] Each experiment is a section of the book's *Experiments* page, an
+- [x] Each experiment is a section of the book's *Experiments* page, an
       unnumbered chapter next to *References*: question, setup, number,
       figure, conclusion, caveat. The raw CSVs sit next to the figures in
-      `book/src/data/`. design.md only records decisions a result changes
+      `book/src/data/`; `node book/tools/plot.mjs .` redraws every figure.
+      design.md only records decisions a result changes
 
 ### Experiments
 
@@ -289,12 +294,23 @@ English comparison left open in intent.md §9.
 
 ### What you will observe
 
-Temperature 0 loops on itself, temperature 1.4 dissolves into noise. The same
-model looks like two different ones depending on the sampler — which is why
-model comparisons without stated sampling parameters are worthless.
+Measured, details in the book and
+[history/m6-experiments.md](history/m6-experiments.md):
 
-Per-token losses of two tokenizers are not comparable: the corpus comparison
-needs bits per byte.
+- Greedy loops: 73 % of its 4-grams repeat, against 4.7 % in real text.
+  From τ = 0.5 up the samples repeat *less* than real text. The model is
+  calibrated (loss lowest at τ = 1.05, 0.005 below τ = 1), so temperature
+  changes how text looks, not how right the model is.
+- The p = 0.9 nucleus holds 1 to 512 tokens depending on the position;
+  only a quarter of positions fit in 40. A fixed top-k is the wrong shape.
+- Width at zero blocks: each halving below C = 256 costs 0.08 to 0.21
+  nats; 256 → 512 changes nothing measurable.
+- Per-token losses mislead across tokenizers: English looks 0.06 nats
+  easier per token, but per byte the two languages are equal (2.18 against
+  2.17 bits).
+- The first block buys 0.27 nats, the next three together 0.31. Every model
+  with blocks stalls near the bigram loss between steps 500 and 750; when it
+  leaves the stall varies from run to run (two-block pair: 0.10 apart).
 
 ---
 
