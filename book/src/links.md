@@ -6,10 +6,10 @@
   The bibliography (references.md) uses the same labels.
 -->
 
-[gage1994]: https://drdobbs.com/a-new-algorithm-for-data-compression/184402829
+[gage1994]: https://web.archive.org/web/20241215200239/https://www.drdobbs.com/article/print?articleId=184402829
 [vaswani2017]: https://arxiv.org/abs/1706.03762
 [bahdanau2014]: https://arxiv.org/abs/1409.0473
-[sennrich2015]: https://arxiv.org/abs/1508.07909
+[sennrich2016]: https://arxiv.org/abs/1508.07909
 [radford2019]: https://openai.com/index/better-language-models/
 [mikolov2013]: https://arxiv.org/abs/1301.3781
 [ba2016]: https://arxiv.org/abs/1607.06450

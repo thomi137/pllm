@@ -17,9 +17,9 @@ of their own.
 
 Typical result: 30k–100k vocabulary entries at roughly four bytes per token.
 
-BPE began as a compression algorithm ([Gage 1994][gage1994])
-and was adapted to neural machine translation by
-[Sennrich et al. (2015)][sennrich2015].
+BPE began as a compression algorithm ([Gage 1994][gage1994]) and was adapted to
+neural machine translation by
+[Sennrich, Haddow & Birch (2016)][sennrich2016].
 
 ## Training the merge table
 

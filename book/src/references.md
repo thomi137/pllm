@@ -2,11 +2,10 @@
 
 ## Primary
 
-- Gage (1994), *A New Algorithm for Data Compression*,
-  C Users Journal —
-  [drdobbs.com/a-new-algorithm-for-data-compression][gage1994]
-  — byte pair encoding, originally a compression algorithm, later adapted to
-  tokenization
+- Gage (1994), *A New Algorithm for Data Compression*, The C Users
+  Journal 12(2), 23–38, February 1994,
+  [Dr. Dobb's reprint, archived][gage1994] — byte pair encoding, originally
+  a compression algorithm, later adapted to tokenization
 - Vaswani et al. (2017), *Attention Is All You Need*,
   [arXiv:1706.03762][vaswani2017] — the transformer;
   fifteen readable pages
@@ -14,9 +13,9 @@
   Translation by Jointly Learning to Align and Translate*,
   [arXiv:1409.0473][bahdanau2014] — where attention
   originates, in translation
-- Sennrich et al. (2015), *Neural Machine
+- Sennrich, Haddow & Birch (2016), *Neural Machine
   Translation of Rare Words with Subword Units*,
-  [arXiv:1508.07909][sennrich2015] — BPE for
+  ACL 2016, [arXiv:1508.07909][sennrich2016] — BPE for
   tokenization
 - Radford et al. (2019), *Language Models are
   Unsupervised Multitask Learners*,
