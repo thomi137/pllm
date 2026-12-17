@@ -139,23 +139,68 @@ had a mild case: validation loss 4.560 at step 1500 and 4.577 at step 3000,
 while training loss kept falling. The last checkpoint of such a run is worse
 than an earlier one. `best` keeps the earlier one without stopping the run.
 
-An interrupted run (Ctrl-C) loses only the steps since the last evaluation:
-both directories are already on disk. A run cannot be resumed, though. The
-optimiser's running averages (the moments $m$ and $v$ of
-[Optimization](optimizer.md)) are not saved. Restarting AdamW from fresh
-moments behaves like a new run with a jolt in the learning rate, which is
-worse than starting over honestly.
+### Resuming a run
+
+```sh
+pllm train <corpus> --resume ckpt/last [--steps 3000]
+```
+
+continues a run from a checkpoint, either `last` or `best`. An interrupted
+run (Ctrl-C) loses only the steps since the last evaluation, and
+`--resume` picks up from there. `--steps` can also extend a run that
+finished.
+
+The weights alone are not enough for this. AdamW keeps two running averages
+per parameter, the moments $m$ and $v$ of [Optimization](optimizer.md), and
+a step counter $t$ for the bias correction. Restart them at $m = v = 0$,
+$t = 1$, and the bias correction turns the first update into
+$\hat m / \sqrt{\hat v} = g / |g| = \pm 1$ per parameter: every weight moves
+by a full $\eta$ in the direction of one batch's gradient, whatever its
+history. The averages then take on the order of $1/(1-\beta_2) = 1000$
+steps to rebuild. Until then it is a different optimiser. So every
+checkpoint `train` writes carries two more files:
+
+```text
+train_state.txt        next step, t, the batch generator's state,
+                       best val loss, the settings, a fingerprint of the corpus
+optimizer.safetensors  m and v for every parameter
+```
+
+With these, a resumed run is not merely similar to one that never stopped.
+It ends on exactly the same weights, to the last bit, and a test checks
+that: ten steps, stop, resume to twenty, against twenty straight. Three
+details make it exact:
+
+- **Nothing about the run is taken from flags.** Learning rate, batch size,
+  seed and architecture come from the checkpoint; only `--steps` can
+  change.
+- **The corpus must be the same.** It is checked by a hash over the token
+  stream, not only by its length. The validation set is the last 10% of
+  the corpus, so a different corpus would also mean a different validation
+  set, and the losses before and after the resume would no longer be
+  comparable.
+- **Evaluation does not touch the training batches.** The loss estimates
+  draw from their own random numbers. Otherwise every evaluation would
+  shift which batches training sees next, and a run that evaluated at
+  step 10 would train differently afterwards from one that did not.
+
+One limit: with dropout above 0, candle draws its dropout masks from a
+generator that cannot be seeded. Such a run is not reproducible even
+without stopping, so it cannot be resumed exactly either. The default
+dropout is 0.
 
 ## `generate`: from a checkpoint to text
 
 ```sh
 pllm generate --checkpoint ckpt/best [--prompt "Der"] [--tokens 200]
-              [--temperature 0.8] [--seed 1234]
+              [--temperature 0.8] [--top-k K] [--top-p P] [--seed 1234]
 ```
 
 Loads a checkpoint, encodes the prompt with the checkpoint's own merge table,
 and samples `--tokens` new tokens, as in [Generation: sampling](sampling.md).
-`--temperature` is the $\tau$ of that chapter.
+`--temperature` is the $\tau$ of that chapter, and `--temperature 0` means
+greedy decoding: always the most probable token. `--top-k` and `--top-p`
+are the two truncations from that chapter.
 
 There are no architecture flags here, on purpose. The shapes come from
 `config.txt`. A `--n-embd` flag could only ever agree with the file or
@@ -169,14 +214,11 @@ The weights' initial values cannot be seeded in candle, so two training runs
 are never identical, but a checkpoint is.
 
 An empty prompt is an error, because generation needs at least one token to
-continue from. So is a temperature of 0: as $\tau \to 0$, sampling becomes
-`argmax`, and $z/\tau$ cannot be computed at $\tau = 0$.
+continue from. A negative temperature is an error too.
 
 ## What the command line does not do
 
-- **No resume**, for the reason above.
 - **No bigram.** The command line trains the transformer only. The bigram
   remains a runnable example in the `model` crate (`train_bigram`).
-- **No top-$k$ or top-$p$.** The truncations from [Generation:
-  sampling](sampling.md) are not implemented yet; every token in the
-  vocabulary can be drawn.
+- **No Ctrl-C handler.** An interrupt ends the process at once; the steps
+  since the last evaluation are lost and repeated by `--resume`.
