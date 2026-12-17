@@ -29,8 +29,8 @@ use std::ops::ControlFlow;
 use pllm_model::Sampling;
 use pllm_model::data::{uniform_baseline, unigram_baseline};
 use pllm_model::{
-    Config, Dataset, Device, LanguageModel, Rng, TrainSettings, VAL_FRACTION, load_corpus, new_gpt,
-    train,
+    Config, Dataset, Device, LanguageModel, Rng, TrainSettings, TrainState, VAL_FRACTION,
+    load_corpus, new_gpt, train,
 };
 
 /// 0 = no warmup. Switch on only if the loss jumps in the first steps.
@@ -93,7 +93,8 @@ fn main() -> candle_core::Result<()> {
     };
     let t0 = std::time::Instant::now();
     let mut per_step = 0.0;
-    train(&model, &varmap, &data, &settings, &device, |r| {
+    let mut state = TrainState::fresh(&varmap, &settings)?;
+    train(&model, &data, &settings, &mut state, &device, |r, _| {
         per_step = r.secs_per_step;
         if let Some(l) = r.losses {
             println!(

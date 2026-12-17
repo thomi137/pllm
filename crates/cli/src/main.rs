@@ -7,6 +7,7 @@
 //!
 //!   pllm tokenize data/corpus.txt --merges 900 --out out/bpe-de.txt
 //!   pllm train data/corpus.txt --merges-file out/bpe-de.txt --out ckpt
+//!   pllm train data/corpus.txt --resume ckpt/last --steps 3000
 //!   pllm generate --checkpoint ckpt/best --prompt "Der"
 
 use std::error::Error;
@@ -17,8 +18,8 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use pllm_model::{
-    Checkpointer, Config, Dataset, Device, RunLog, Sampling, TrainSettings, VAL_FRACTION,
-    checkpoint, generate_text, load_corpus, new_gpt, train,
+    Arch, Checkpointer, Device, Run, RunLog, Sampling, TrainSettings, checkpoint, generate_text,
+    train,
 };
 use pllm_tokenizer::{Bpe, clean};
 
@@ -45,11 +46,21 @@ enum Command {
     /// Train the transformer, writing checkpoints as it goes.
     ///
     /// Writes OUT/last at every evaluation and OUT/best at every new
-    /// val minimum. There is no Ctrl-C handler:
-    /// an interrupt loses at most the steps since the last evaluation.
+    /// val minimum, each with the run's state, so either can be resumed
+    /// with --resume. There is no Ctrl-C handler: an interrupt loses at
+    /// most the steps since the last evaluation.
     Train {
-        /// Leipzig corpus file.
+        /// Leipzig corpus file. With --resume, it must be the corpus the
+        /// run was trained on (checked by hash).
         corpus: PathBuf,
+        /// Continue the run saved in this checkpoint directory (e.g.
+        /// ckpt/last). Architecture, merge table and settings come from
+        /// it; only --steps may change, to extend the run.
+        #[arg(long, conflicts_with_all = [
+            "merges_file", "lr", "warmup", "eval_every", "batch", "seed",
+            "block", "n_embd", "n_head", "n_layer", "dropout",
+        ])]
+        resume: Option<PathBuf>,
         /// Merge table from `pllm tokenize`.
         #[arg(long, default_value = "out/bpe-de.txt")]
         merges_file: PathBuf,
@@ -59,8 +70,10 @@ enum Command {
         /// Also write every evaluation to this CSV file (step,train,val,secs_per_step).
         #[arg(long)]
         log: Option<PathBuf>,
-        #[arg(long, default_value_t = TrainSettings::default().steps)]
-        steps: usize,
+        /// Last step of the run [default: 1500; with --resume, the
+        /// checkpoint's].
+        #[arg(long)]
+        steps: Option<usize>,
         #[arg(long, default_value_t = TrainSettings::default().lr)]
         lr: f64,
         #[arg(long, default_value_t = TrainSettings::default().warmup_steps)]
@@ -121,6 +134,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => tokenize(&corpus, merges, &out),
         Command::Train {
             corpus,
+            resume,
             merges_file,
             out,
             log,
@@ -136,30 +150,30 @@ fn main() -> Result<(), Box<dyn Error>> {
             n_layer,
             dropout,
         } => {
-            let settings = TrainSettings {
-                steps,
-                lr,
-                warmup_steps: warmup,
-                eval_every,
-                batch,
-                seed,
-                ..TrainSettings::default()
+            let device = Device::Cpu;
+            let run = match resume {
+                Some(ckpt_dir) => Run::resume(&corpus, &ckpt_dir, steps, &device)?,
+                None => {
+                    let settings = TrainSettings {
+                        steps: steps.unwrap_or(TrainSettings::default().steps),
+                        lr,
+                        warmup_steps: warmup,
+                        eval_every,
+                        batch,
+                        seed,
+                        ..TrainSettings::default()
+                    };
+                    let arch = Arch {
+                        block_size: block,
+                        n_embd,
+                        n_head,
+                        n_layer,
+                        dropout,
+                    };
+                    Run::start(&corpus, &merges_file, &arch, settings, &device)?
+                }
             };
-            let shape = Shape {
-                block,
-                n_embd,
-                n_head,
-                n_layer,
-                dropout,
-            };
-            run_training(
-                &corpus,
-                &merges_file,
-                &out,
-                log.as_deref(),
-                &settings,
-                &shape,
-            )
+            run_training(run, &out, log.as_deref(), &device)
         }
         Command::Generate {
             checkpoint,
@@ -213,65 +227,51 @@ fn tokenize(corpus: &Path, merges: u32, out: &Path) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-/// The architecture flags, before the vocab size is known.
-struct Shape {
-    block: usize,
-    n_embd: usize,
-    n_head: usize,
-    n_layer: usize,
-    dropout: f32,
-}
-
 fn run_training(
-    corpus: &Path,
-    merges_file: &Path,
+    mut run: Run,
     out: &Path,
     log: Option<&Path>,
-    settings: &TrainSettings,
-    shape: &Shape,
+    device: &Device,
 ) -> Result<(), Box<dyn Error>> {
-    let device = Device::Cpu;
-    let (tokens, bpe) = load_corpus(corpus, merges_file)?;
-    let cfg = Config {
-        vocab_size: bpe.vocab_size(),
-        block_size: shape.block,
-        n_embd: shape.n_embd,
-        n_head: shape.n_head,
-        n_layer: shape.n_layer,
-        dropout: shape.dropout,
-    };
-    let (model, varmap) = new_gpt(&cfg, &device)?;
-    let data = Dataset::new(tokens, cfg.vocab_size, VAL_FRACTION);
-    let params: usize = varmap.all_vars().iter().map(|v| v.elem_count()).sum();
-    println!("{cfg:?}");
+    println!("{:?}", run.cfg);
     println!(
-        "{params} parameters, {} train / {} val tokens",
-        data.train.len(),
-        data.val.len()
+        "{} parameters, {} train / {} val tokens",
+        run.parameters(),
+        run.data.train.len(),
+        run.data.val.len()
     );
+    println!("steps {}..={}", run.state.next_step, run.settings.steps);
 
-    let bar = ProgressBar::new(settings.steps as u64 + 1).with_style(ProgressStyle::with_template(
-        "{bar:40} {pos}/{len} {msg} eta {eta}",
-    )?);
-    let mut checkpointer = Checkpointer::new(out, &bpe);
-    let mut run_log = RunLog::create(log)?;
-    train(&model, &varmap, &data, settings, &device, |report| {
-        bar.set_position(report.step as u64 + 1);
-        bar.set_message(format!("{:.2} s/step", report.secs_per_step));
-        if let Some(l) = report.losses {
-            // suspend, not bar.println: println is dropped when the bar is
-            // hidden (output piped to a log), and the losses must survive.
-            bar.suspend(|| {
-                println!(
-                    "step {:>5}  train {:.4}  val {:.4}",
-                    report.step, l.train, l.val
-                )
-            });
-        }
-        checkpointer.record(report, &cfg, &varmap)?;
-        run_log.record(report)?;
-        Ok(ControlFlow::Continue(()))
-    })?;
+    let bar = ProgressBar::new(run.settings.steps as u64 + 1).with_style(
+        ProgressStyle::with_template("{bar:40} {pos}/{len} {msg} eta {eta}")?,
+    );
+    bar.set_position(run.state.next_step as u64);
+    let checkpointer = Checkpointer::new(out, &run.bpe, &run.settings, run.data.corpus_id());
+    let mut run_log = RunLog::for_run(log, &run.state)?;
+    train(
+        &run.model,
+        &run.data,
+        &run.settings,
+        &mut run.state,
+        device,
+        |report, state| {
+            bar.set_position(report.step as u64 + 1);
+            bar.set_message(format!("{:.2} s/step", report.secs_per_step));
+            if let Some(l) = report.losses {
+                // suspend, not bar.println: println is dropped when the bar is
+                // hidden (output piped to a log), and the losses must survive.
+                bar.suspend(|| {
+                    println!(
+                        "step {:>5}  train {:.4}  val {:.4}",
+                        report.step, l.train, l.val
+                    )
+                });
+            }
+            checkpointer.record(report, state, &run.cfg, &run.varmap)?;
+            run_log.record(report)?;
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
     bar.finish();
     println!("checkpoints: {0}/last, {0}/best", out.display());
     Ok(())

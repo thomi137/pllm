@@ -1,21 +1,31 @@
-//! Saving a trained model to disk and loading it back (design.md D9).
+//! Saving a trained model to disk, loading it back, and continuing its
+//! training (design.md D9).
 //!
-//! A checkpoint is a directory of three files:
+//! A checkpoint is a directory. Three files are the model:
 //!
 //! ```text
-//! config.txt           what fixes the model, plus where in training it was
-//! weights.safetensors  every parameter, by name (candle's own format)
-//! merges.txt           the merge table it was trained with
+//! config.txt             what fixes the model, plus where in training it was
+//! weights.safetensors    every parameter, by name (candle's own format)
+//! merges.txt             the merge table it was trained with
 //! ```
+//!
+//! and two more are the run, written by `train` so it can be resumed (M7):
+//!
+//! ```text
+//! train_state.txt        step, RNG state, best val loss, settings, corpus id
+//! optimizer.safetensors  AdamW's moments m and v, by parameter name
+//! ```
+//!
+//! `generate` reads only the first three.
 //!
 //! The merge table travels with the weights because a model is only
 //! meaningful with the tokenizer it was trained on: token 700 is whatever
 //! merge 444 made, and a different table makes it a different token. The
 //! same lesson as `clean()` in M3, one level up.
 //!
-//! `config.txt` is plain `key value` lines under a version header, written
-//! and parsed by hand: no serde (CLAUDE.md allowlist), and the file stays
-//! readable with `cat`.
+//! Both `.txt` files are plain `key value` lines under a version header,
+//! written and parsed by hand: no serde (CLAUDE.md allowlist), and the
+//! files stay readable with `cat`.
 
 use std::fs;
 use std::path::Path;
@@ -24,18 +34,24 @@ use candle_core::{DType, Device, Result};
 use candle_nn::{VarBuilder, VarMap};
 use pllm_tokenizer::Bpe;
 
+use crate::data::{CorpusId, Rng};
 use crate::lm::LanguageModel;
+use crate::optim::{AdamW, AdamWParams};
 use crate::sampling::Sampling;
-use crate::train::{Losses, StepReport};
+use crate::train::{Losses, StepReport, TrainSettings, TrainState};
 use crate::transformer::{Config, Gpt};
 
 /// First line of every `config.txt`. A changed set of keys gets a new
 /// version, so an old checkpoint is rejected instead of misread.
 const HEADER: &str = "pllm checkpoint v1";
+/// First line of every `train_state.txt`, versioned the same way.
+const TRAIN_HEADER: &str = "pllm train-state v1";
 
 const CONFIG_FILE: &str = "config.txt";
 const WEIGHTS_FILE: &str = "weights.safetensors";
 const MERGES_FILE: &str = "merges.txt";
+const TRAIN_STATE_FILE: &str = "train_state.txt";
+const OPTIMIZER_FILE: &str = "optimizer.safetensors";
 
 /// Where in training a checkpoint was taken. Not part of the architecture
 /// (D4): it is there so you know what you loaded.
@@ -43,6 +59,50 @@ const MERGES_FILE: &str = "merges.txt";
 pub struct Meta {
     pub step: usize,
     pub losses: Losses,
+}
+
+/// Reads `header`, then `key value` lines, and returns the values in the
+/// order of `keys`.
+///
+/// Every key must be present exactly once, and no other key may appear: a
+/// typo or a key from a newer format is an error, never a silently ignored
+/// line or a default.
+fn read_keys<'t>(text: &'t str, header: &str, keys: &[&str]) -> Result<Vec<&'t str>> {
+    let mut lines = text.lines();
+    match lines.next() {
+        Some(h) if h == header => {}
+        other => candle_core::bail!("unknown header {other:?}, expected {header:?}"),
+    }
+
+    let mut values: Vec<Option<&str>> = vec![None; keys.len()];
+    for line in lines.filter(|l| !l.trim().is_empty()) {
+        let Some((key, value)) = line.split_once(' ') else {
+            candle_core::bail!("line without a value: {line:?}");
+        };
+        let Some(i) = keys.iter().position(|&k| k == key) else {
+            candle_core::bail!("unknown key {key:?}");
+        };
+        if values[i].is_some() {
+            candle_core::bail!("key {key:?} appears twice");
+        }
+        values[i] = Some(value.trim());
+    }
+
+    let mut out = Vec::with_capacity(keys.len());
+    for (key, value) in keys.iter().zip(values) {
+        match value {
+            Some(v) => out.push(v),
+            None => candle_core::bail!("key {key:?} is missing"),
+        }
+    }
+    Ok(out)
+}
+
+/// One value, parsed by its own type, with the key in the error.
+fn parse<T: std::str::FromStr>(key: &str, value: &str) -> Result<T> {
+    value
+        .parse()
+        .map_err(|_| candle_core::Error::Msg(format!("key {key:?}: bad value {value:?}")))
 }
 
 /// `config.txt`'s contents: header, then one `key value` line per field.
@@ -64,12 +124,6 @@ pub fn config_to_text(cfg: &Config, meta: &Meta) -> String {
 /// and no other key may appear: a typo or a key from a newer format is an
 /// error, never a silently ignored line or a default.
 pub fn config_from_text(text: &str) -> Result<(Config, Meta)> {
-    let mut lines = text.lines();
-    match lines.next() {
-        Some(HEADER) => {}
-        other => candle_core::bail!("unknown checkpoint header {other:?}, expected {HEADER:?}"),
-    }
-
     const KEYS: [&str; 9] = [
         "vocab_size",
         "block_size",
@@ -81,57 +135,150 @@ pub fn config_from_text(text: &str) -> Result<(Config, Meta)> {
         "train_loss",
         "val_loss",
     ];
-    let mut values: [Option<&str>; 9] = [None; 9];
-    for line in lines.filter(|l| !l.trim().is_empty()) {
-        let Some((key, value)) = line.split_once(' ') else {
-            candle_core::bail!("config line without a value: {line:?}");
-        };
-        let Some(i) = KEYS.iter().position(|&k| k == key) else {
-            candle_core::bail!("unknown config key {key:?}");
-        };
-        if values[i].is_some() {
-            candle_core::bail!("config key {key:?} appears twice");
-        }
-        values[i] = Some(value.trim());
-    }
-    for (key, value) in KEYS.iter().zip(&values) {
-        if value.is_none() {
-            candle_core::bail!("config key {key:?} is missing");
-        }
-    }
-
-    // All present from here on; parse each by its own type.
-    fn parse<T: std::str::FromStr>(key: &str, value: Option<&str>) -> Result<T> {
-        let value = value.expect("checked above");
-        value.parse().map_err(|_| {
-            candle_core::Error::Msg(format!("config key {key:?}: bad value {value:?}"))
-        })
-    }
+    let v = read_keys(text, HEADER, &KEYS)?;
     let cfg = Config {
-        vocab_size: parse("vocab_size", values[0])?,
-        block_size: parse("block_size", values[1])?,
-        n_embd: parse("n_embd", values[2])?,
-        n_head: parse("n_head", values[3])?,
-        n_layer: parse("n_layer", values[4])?,
-        dropout: parse("dropout", values[5])?,
+        vocab_size: parse(KEYS[0], v[0])?,
+        block_size: parse(KEYS[1], v[1])?,
+        n_embd: parse(KEYS[2], v[2])?,
+        n_head: parse(KEYS[3], v[3])?,
+        n_layer: parse(KEYS[4], v[4])?,
+        dropout: parse(KEYS[5], v[5])?,
     };
     cfg.validate()?;
     let meta = Meta {
-        step: parse("step", values[6])?,
+        step: parse(KEYS[6], v[6])?,
         losses: Losses {
-            train: parse("train_loss", values[7])?,
-            val: parse("val_loss", values[8])?,
+            train: parse(KEYS[7], v[7])?,
+            val: parse(KEYS[8], v[8])?,
         },
     };
     Ok((cfg, meta))
 }
 
-/// Writes a checkpoint directory, creating it if needed.
+/// What `train_state.txt` holds: the run around the weights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunRecord {
+    pub settings: TrainSettings,
+    pub adamw: AdamWParams,
+    /// The step the loop takes next.
+    pub next_step: usize,
+    /// AdamW's update count; its bias correction depends on it.
+    pub adam_t: usize,
+    /// The training-batch generator, mid-sequence.
+    pub rng_state: u64,
+    pub best_val: f64,
+    pub corpus: CorpusId,
+}
+
+/// `train_state.txt`'s contents. The hash is hex, so it reads as one.
+pub fn run_record_to_text(r: &RunRecord) -> String {
+    let s = &r.settings;
+    let a = &r.adamw;
+    let mut t = format!("{TRAIN_HEADER}\n");
+    t.push_str(&format!("next_step {}\n", r.next_step));
+    t.push_str(&format!("adam_t {}\n", r.adam_t));
+    t.push_str(&format!("rng_state {}\n", r.rng_state));
+    t.push_str(&format!("best_val {}\n", r.best_val));
+    t.push_str(&format!("corpus_tokens {}\n", r.corpus.tokens));
+    t.push_str(&format!("corpus_hash {:016x}\n", r.corpus.hash));
+    t.push_str(&format!("steps {}\n", s.steps));
+    t.push_str(&format!("lr {}\n", s.lr));
+    t.push_str(&format!("warmup_steps {}\n", s.warmup_steps));
+    t.push_str(&format!("eval_every {}\n", s.eval_every));
+    t.push_str(&format!("eval_batches {}\n", s.eval_batches));
+    t.push_str(&format!("batch {}\n", s.batch));
+    t.push_str(&format!("seed {}\n", s.seed));
+    t.push_str(&format!("beta1 {}\n", a.beta1));
+    t.push_str(&format!("beta2 {}\n", a.beta2));
+    t.push_str(&format!("eps {}\n", a.eps));
+    t.push_str(&format!("weight_decay {}\n", a.weight_decay));
+    t
+}
+
+/// Inverse of [`run_record_to_text`], as strict as [`config_from_text`].
+pub fn run_record_from_text(text: &str) -> Result<RunRecord> {
+    const KEYS: [&str; 17] = [
+        "next_step",
+        "adam_t",
+        "rng_state",
+        "best_val",
+        "corpus_tokens",
+        "corpus_hash",
+        "steps",
+        "lr",
+        "warmup_steps",
+        "eval_every",
+        "eval_batches",
+        "batch",
+        "seed",
+        "beta1",
+        "beta2",
+        "eps",
+        "weight_decay",
+    ];
+    let v = read_keys(text, TRAIN_HEADER, &KEYS)?;
+    let hash = u64::from_str_radix(v[5], 16).map_err(|_| {
+        candle_core::Error::Msg(format!("key \"corpus_hash\": bad value {:?}", v[5]))
+    })?;
+    Ok(RunRecord {
+        next_step: parse(KEYS[0], v[0])?,
+        adam_t: parse(KEYS[1], v[1])?,
+        rng_state: parse(KEYS[2], v[2])?,
+        best_val: parse(KEYS[3], v[3])?,
+        corpus: CorpusId {
+            tokens: parse(KEYS[4], v[4])?,
+            hash,
+        },
+        settings: TrainSettings {
+            steps: parse(KEYS[6], v[6])?,
+            lr: parse(KEYS[7], v[7])?,
+            warmup_steps: parse(KEYS[8], v[8])?,
+            eval_every: parse(KEYS[9], v[9])?,
+            eval_batches: parse(KEYS[10], v[10])?,
+            batch: parse(KEYS[11], v[11])?,
+            seed: parse(KEYS[12], v[12])?,
+        },
+        adamw: AdamWParams {
+            // Set from the schedule before every step, so not stored.
+            lr: 0.0,
+            beta1: parse(KEYS[13], v[13])?,
+            beta2: parse(KEYS[14], v[14])?,
+            eps: parse(KEYS[15], v[15])?,
+            weight_decay: parse(KEYS[16], v[16])?,
+        },
+    })
+}
+
+/// Writes the model's three files, creating the directory if needed.
 pub fn save(dir: &Path, cfg: &Config, varmap: &VarMap, bpe: &Bpe, meta: &Meta) -> Result<()> {
     fs::create_dir_all(dir)?;
     fs::write(dir.join(CONFIG_FILE), config_to_text(cfg, meta))?;
     fs::write(dir.join(MERGES_FILE), bpe.to_string_repr())?;
     varmap.save(dir.join(WEIGHTS_FILE))
+}
+
+/// Writes the run's two files next to the model's.
+pub fn save_run(
+    dir: &Path,
+    state: &TrainState,
+    settings: &TrainSettings,
+    corpus: CorpusId,
+) -> Result<()> {
+    let Some(best_val) = state.best_val else {
+        candle_core::bail!("no evaluation yet: a run is only saved at an evaluation");
+    };
+    let record = RunRecord {
+        settings: *settings,
+        adamw: state.opt.params,
+        next_step: state.next_step,
+        adam_t: state.opt.t(),
+        rng_state: state.rng.state(),
+        best_val,
+        corpus,
+    };
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(TRAIN_STATE_FILE), run_record_to_text(&record))?;
+    state.opt.save_moments(&dir.join(OPTIMIZER_FILE))
 }
 
 /// A model loaded from disk, with what it needs to be used.
@@ -143,7 +290,7 @@ pub struct Checkpoint {
     pub meta: Meta,
 }
 
-/// Loads a checkpoint directory.
+/// Loads a checkpoint directory's model.
 ///
 /// The config comes from the file, never from the caller (D4): the weight
 /// shapes are whatever it says. The model is built empty from it, then
@@ -176,6 +323,42 @@ pub fn load(dir: &Path, device: &Device) -> Result<Checkpoint> {
     })
 }
 
+/// A checkpoint loaded to continue training: the model, and the run.
+pub struct Resumed {
+    pub ckpt: Checkpoint,
+    pub state: TrainState,
+    pub settings: TrainSettings,
+    /// The corpus the run was trained on, to check against.
+    pub corpus: CorpusId,
+}
+
+/// Loads a checkpoint with its run state, ready for `train` to continue.
+///
+/// The optimiser is rebuilt over the loaded weights, then its moments and
+/// update count are restored: the weights alone are not the training state.
+pub fn load_run(dir: &Path, device: &Device) -> Result<Resumed> {
+    let ckpt = load(dir, device)?;
+    let record = run_record_from_text(&read(&dir.join(TRAIN_STATE_FILE))?)?;
+
+    let mut opt = AdamW::new(&ckpt.varmap, record.adamw)?;
+    opt.load_moments(&dir.join(OPTIMIZER_FILE), record.adam_t, device)?;
+    let Some(rng) = Rng::from_state(record.rng_state) else {
+        candle_core::bail!("{TRAIN_STATE_FILE}: rng_state 0 is not a state xorshift can be in");
+    };
+    let state = TrainState {
+        opt,
+        rng,
+        next_step: record.next_step,
+        best_val: Some(record.best_val),
+    };
+    Ok(Resumed {
+        ckpt,
+        state,
+        settings: record.settings,
+        corpus: record.corpus,
+    })
+}
+
 /// `fs::read_to_string`, with the path in the error: "No such file" alone
 /// does not say which checkpoint was wrong.
 fn read(path: &Path) -> Result<String> {
@@ -184,27 +367,36 @@ fn read(path: &Path) -> Result<String> {
 }
 
 /// Saves during training: `last/` at every evaluation, `best/` only when
-/// the val loss reaches a new minimum.
+/// the val loss reaches a new minimum (`StepReport::is_best`). Both carry
+/// the run state, so either can be resumed.
 ///
 /// The last checkpoint is not always the best one: M3's val loss rose again
 /// after step 1500. `best/` keeps the minimum without stopping the run.
 pub struct Checkpointer<'a> {
     dir: &'a Path,
     bpe: &'a Bpe,
-    best_val: Option<f64>,
+    settings: &'a TrainSettings,
+    corpus: CorpusId,
 }
 
 impl<'a> Checkpointer<'a> {
-    pub fn new(dir: &'a Path, bpe: &'a Bpe) -> Self {
+    pub fn new(dir: &'a Path, bpe: &'a Bpe, settings: &'a TrainSettings, corpus: CorpusId) -> Self {
         Checkpointer {
             dir,
             bpe,
-            best_val: None,
+            settings,
+            corpus,
         }
     }
 
     /// Call from `train`'s `on_step`. Does nothing between evaluations.
-    pub fn record(&mut self, report: &StepReport, cfg: &Config, varmap: &VarMap) -> Result<()> {
+    pub fn record(
+        &self,
+        report: &StepReport,
+        state: &TrainState,
+        cfg: &Config,
+        varmap: &VarMap,
+    ) -> Result<()> {
         let Some(losses) = report.losses else {
             return Ok(());
         };
@@ -212,15 +404,13 @@ impl<'a> Checkpointer<'a> {
             step: report.step,
             losses,
         };
-        save(&self.dir.join("last"), cfg, varmap, self.bpe, &meta)?;
-
-        let improved = match self.best_val {
-            None => true,
-            Some(best) => losses.val < best,
-        };
-        if improved {
-            self.best_val = Some(losses.val);
-            save(&self.dir.join("best"), cfg, varmap, self.bpe, &meta)?;
+        let mut targets = vec![self.dir.join("last")];
+        if report.is_best {
+            targets.push(self.dir.join("best"));
+        }
+        for dir in targets {
+            save(&dir, cfg, varmap, self.bpe, &meta)?;
+            save_run(&dir, state, self.settings, self.corpus)?;
         }
         Ok(())
     }
@@ -399,18 +589,76 @@ mod tests {
         assert!(load(&dir, &Device::Cpu).is_err());
     }
 
+    fn toy_data() -> crate::data::Dataset {
+        // 0 1 0 2, in ids the 260-token vocab has.
+        let tokens: Vec<u32> = [0, 1, 0, 2].iter().copied().cycle().take(400).collect();
+        crate::data::Dataset::new(tokens, 260, 0.1)
+    }
+
+    fn run_record() -> RunRecord {
+        RunRecord {
+            settings: TrainSettings::default(),
+            adamw: AdamWParams {
+                lr: 0.0,
+                ..AdamWParams::default()
+            },
+            next_step: 251,
+            adam_t: 251,
+            rng_state: 0x1234_5678_9abc_def1,
+            best_val: 3.9262,
+            corpus: CorpusId {
+                tokens: 4_164_717,
+                hash: 0x00a3_f1c9_e4b7_d205,
+            },
+        }
+    }
+
+    #[test]
+    fn run_record_round_trips() {
+        let text = run_record_to_text(&run_record());
+        assert!(text.starts_with("pllm train-state v1\n"));
+        assert!(
+            text.contains("corpus_hash 00a3f1c9e4b7d205\n"),
+            "hash is 16 hex digits: {text}"
+        );
+        assert_eq!(run_record_from_text(&text).unwrap(), run_record());
+    }
+
+    #[test]
+    fn run_record_rejects_what_it_did_not_write() {
+        let good = run_record_to_text(&run_record());
+        let cases = [
+            (
+                "wrong header",
+                good.replace("train-state v1", "train-state v2"),
+            ),
+            ("missing key", good.replace("adam_t 251\n", "")),
+            ("unknown key", format!("{good}momentum 0.9\n")),
+            ("duplicate key", format!("{good}seed 7\n")),
+            ("bad hash", good.replace("00a3f1c9e4b7d205", "not-hex")),
+        ];
+        for (what, text) in cases {
+            assert!(run_record_from_text(&text).is_err(), "{what} was accepted");
+        }
+    }
+
     #[test]
     fn checkpointer_keeps_last_and_best_apart() {
         let dir = scratch("ckpt_last_best");
         let cfg = cfg();
         let (_model, varmap) = new_model(&cfg);
         let bpe = bpe();
-        let mut ckpt = Checkpointer::new(&dir, &bpe);
+        let settings = TrainSettings::default();
+        let corpus = toy_data().corpus_id();
+        let ckpt = Checkpointer::new(&dir, &bpe, &settings, corpus);
+        let mut state = TrainState::fresh(&varmap, &settings).unwrap();
+        state.best_val = Some(4.0);
 
-        let at = |step: usize, val: Option<f64>| StepReport {
+        let at = |step: usize, val: Option<f64>, is_best: bool| StepReport {
             step,
             steps: 1000,
             losses: val.map(|val| Losses { train: 1.0, val }),
+            is_best,
             secs_per_step: 0.1,
         };
         let step_of = |sub: &str| {
@@ -418,17 +666,130 @@ mod tests {
             config_from_text(&text).unwrap().1.step
         };
 
-        ckpt.record(&at(1, None), &cfg, &varmap).unwrap();
+        ckpt.record(&at(1, None, false), &state, &cfg, &varmap)
+            .unwrap();
         assert!(!dir.exists(), "a step without losses must write nothing");
 
-        ckpt.record(&at(250, Some(4.0)), &cfg, &varmap).unwrap();
+        ckpt.record(&at(250, Some(4.0), true), &state, &cfg, &varmap)
+            .unwrap();
         assert_eq!((step_of("last"), step_of("best")), (250, 250));
 
-        ckpt.record(&at(500, Some(4.2)), &cfg, &varmap).unwrap(); // worse
+        ckpt.record(&at(500, Some(4.2), false), &state, &cfg, &varmap)
+            .unwrap();
         assert_eq!((step_of("last"), step_of("best")), (500, 250));
 
-        ckpt.record(&at(750, Some(3.9)), &cfg, &varmap).unwrap(); // new minimum
+        ckpt.record(&at(750, Some(3.9), true), &state, &cfg, &varmap)
+            .unwrap();
         assert_eq!((step_of("last"), step_of("best")), (750, 750));
+
+        // Both carry a run that can be resumed.
+        for sub in ["last", "best"] {
+            assert!(dir.join(sub).join(TRAIN_STATE_FILE).exists());
+            assert!(dir.join(sub).join(OPTIMIZER_FILE).exists());
+        }
+    }
+
+    /// Weights of a VarMap, sorted by name.
+    fn weights(varmap: &VarMap) -> Vec<(String, Vec<f32>)> {
+        let data = varmap.data().lock().unwrap();
+        let mut out: Vec<(String, Vec<f32>)> = data
+            .iter()
+            .map(|(n, v)| {
+                (
+                    n.clone(),
+                    v.as_tensor().flatten_all().unwrap().to_vec1().unwrap(),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The M7 definition of done: N steps, stop, resume from disk to 2N
+    /// gives the same weights as 2N without stopping.
+    ///
+    /// N = 10 with eval_every = 4: the stopped run evaluates at 10 because
+    /// it is its last step, the straight run does not. Evaluation draws
+    /// from its own generator, so that extra evaluation must not shift the
+    /// training batches.
+    #[test]
+    fn resumed_run_ends_where_an_unstopped_run_ends() {
+        use std::ops::ControlFlow;
+        let dir = scratch("ckpt_resume");
+        let cfg = Config {
+            dropout: 0.0,
+            ..cfg()
+        };
+        let data = toy_data();
+        let bpe = bpe();
+        let n = 10;
+        let settings = |steps| TrainSettings {
+            steps,
+            lr: 3e-3,
+            eval_every: 4,
+            eval_batches: 2,
+            batch: 4,
+            ..TrainSettings::default()
+        };
+
+        // Two models with the same initial weights (candle cannot seed).
+        let (straight_model, straight_vars) = new_model(&cfg);
+        let (stopped_model, stopped_vars) = new_model(&cfg);
+        {
+            let from = straight_vars.data().lock().unwrap();
+            let to = stopped_vars.data().lock().unwrap();
+            for (name, var) in from.iter() {
+                to[name].set(&var.as_tensor().copy().unwrap()).unwrap();
+            }
+        }
+
+        // Straight through to 2N.
+        let long = settings(2 * n);
+        let mut state = TrainState::fresh(&straight_vars, &long).unwrap();
+        crate::train::train(
+            &straight_model,
+            &data,
+            &long,
+            &mut state,
+            &Device::Cpu,
+            |_, _| Ok(ControlFlow::Continue(())),
+        )
+        .unwrap();
+
+        // N steps, checkpointed, then dropped entirely.
+        let short = settings(n);
+        let mut state = TrainState::fresh(&stopped_vars, &short).unwrap();
+        let ckpt = Checkpointer::new(&dir, &bpe, &short, data.corpus_id());
+        crate::train::train(
+            &stopped_model,
+            &data,
+            &short,
+            &mut state,
+            &Device::Cpu,
+            |r, st| {
+                ckpt.record(r, st, &cfg, &stopped_vars)?;
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        drop((stopped_model, stopped_vars, state));
+
+        // Resumed from disk, extended to 2N.
+        let mut resumed = load_run(&dir.join("last"), &Device::Cpu).unwrap();
+        assert_eq!(resumed.state.next_step, n + 1);
+        assert_eq!(resumed.corpus, data.corpus_id());
+        resumed.settings.steps = 2 * n;
+        crate::train::train(
+            &resumed.ckpt.model,
+            &data,
+            &resumed.settings,
+            &mut resumed.state,
+            &Device::Cpu,
+            |_, _| Ok(ControlFlow::Continue(())),
+        )
+        .unwrap();
+
+        assert_eq!(weights(&resumed.ckpt.varmap), weights(&straight_vars));
     }
 
     #[test]

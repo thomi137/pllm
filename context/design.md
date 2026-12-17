@@ -276,7 +276,93 @@ minimum.
 - *One file* (weights plus metadata in the safetensors header): saves a
   directory, but hides the config from `cat` and couples us to candle's
   metadata API.
-- *Optimizer state for resuming*: AdamW's moments are not saved. A resume
-  without them behaves like a restart with a learning-rate shock, which is
-  worse than no resume. Resuming is not in M5's scope.
+- *Optimizer state for resuming*: not saved in M5. A resume without
+  AdamW's moments behaves like a restart with a learning-rate shock, which
+  is worse than no resume. M7 added it; see the update below.
 - *Checkpoints named by step*: unbounded disk use for no use case yet.
+
+**Update, M7.** `train` writes two more files into every checkpoint it
+saves, `last/` and `best/` alike:
+
+```text
+train_state.txt        "pllm train-state v1", then key value lines
+optimizer.safetensors  m.<name> and v.<name> for every parameter
+```
+
+`train_state.txt` holds the next step, AdamW's update count `adam_t`, the
+batch generator's 64-bit state, the best val loss so far, every training
+setting, AdamW's β1, β2, ε and λ, and the corpus's token count and FNV-1a
+hash. It uses the same strict `key value` reader as `config.txt`.
+`config.txt` itself is unchanged and stays v1. The model is still three
+files, and `generate` reads nothing else.
+
+Why the corpus hash rather than the token count alone: two corpora can
+have the same length, and the split is positional. A different corpus
+means a different val set, so the losses before and after a resume would
+silently stop being comparable. The merge table already covers the
+tokenizer; the hash covers the text.
+
+---
+
+## D10 — Our own AdamW
+
+**Status:** decided, M7.
+
+**Decision.** `model::optim::AdamW` replaces candle-nn's in the training
+loop. It is the update from the book's Optimization chapter, line for line:
+m and v as running means of g and g², bias correction of each, decoupled
+weight decay, then the step. Its state (`t`, and m and v per parameter,
+sorted by name) is public and can be saved and restored.
+
+**Why.** candle's AdamW keeps its moments and step counter in private
+fields, with no accessor. A run that uses it cannot be stopped and
+continued (M7). A second reason, which would not have been enough alone:
+the book explains AdamW by its formulas, and now the code is those
+formulas.
+
+**Checked against candle.**
+
+- *Numbers:* `matches_candle_bit_for_bit` runs 50 steps with both
+  optimisers on twin models, and every weight is equal to the bit.
+  candle computes in the same unfused form (m̂ and v̂ corrected
+  separately), so no tolerance is needed. A mutation (dropping the weight
+  decay) makes the test fail.
+- *Speed:* `examples/adamw_bench.rs`, at the M4 model's 3.76M
+  parameters: ours 37–39 ms per update, candle's 87–90 ms. candle keeps
+  m and v as `Var`s and copies each new value into them with `set`; ours
+  replaces the tensors. That is ~2% of a 2.5 s training step: a side
+  effect, not a reason.
+
+**Unchanged.** candle still provides tensors and autograd (D1). The
+diagnostic examples (`toy_context`, `overfit_batch`, `train_bigram`) keep
+candle's AdamW; they are never resumed.
+
+---
+
+## D11 — Separate generators for training batches and evaluation
+
+**Status:** decided, M7.
+
+**Decision.** The training batches are drawn from `TrainState::rng`,
+seeded once and saved with the checkpoint. Each loss estimate draws from
+its own generator, derived from the seed and the step and never saved.
+
+**Why.** With one generator, every evaluation advanced the sequence that
+the training batches come from. Two runs differing only in `eval_every`
+trained on different batches. Worse for M7: a run of N steps evaluates at
+its last step, a run of 2N steps may not. So "train N, resume to 2N" would
+see different batches from "train 2N", and could never match it.
+Separated, the training trajectory depends on the seed alone, and the
+resume test is exact.
+
+**Cost.** The batches of every run from M4–M6 are not reproduced by the
+same seed any more. That costs nothing, since candle's initialisation was
+never seedable (D6), so no earlier run could be reproduced exactly anyway.
+
+**Limit (D6 still holds).** With dropout above 0, candle draws the masks
+from its own unseedable generator. Two runs from the same weights and seed
+then differ (`same_seed_same_weights_differ_only_with_dropout`), and so
+does a resumed run from an unstopped one. At the default dropout 0,
+resume is exact, also across processes and across thread counts (checked
+with `RAYON_NUM_THREADS=1` against 16 threads: byte-identical weights).
+

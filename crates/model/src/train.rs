@@ -8,10 +8,11 @@ use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use candle_core::{Device, Result};
-use candle_nn::{AdamW, Optimizer, ParamsAdamW, VarMap};
+use candle_nn::VarMap;
 
 use crate::data::{BatchShape, Dataset, Rng, Split};
 use crate::lm::{LanguageModel, Mode, estimate_loss};
+use crate::optim::{AdamW, AdamWParams};
 
 /// Everything about a run that is not the model.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,6 +67,9 @@ pub struct StepReport {
     pub steps: usize,
     /// Present only at evaluation steps.
     pub losses: Option<Losses>,
+    /// True at an evaluation whose val loss is the lowest of the run so
+    /// far, resumes included: the moment to write `best/`.
+    pub is_best: bool,
     /// Mean wall time per training step so far, loss estimates excluded.
     pub secs_per_step: f64,
 }
@@ -76,50 +80,90 @@ pub fn is_eval_step(step: usize, settings: &TrainSettings) -> bool {
     step % settings.eval_every == 0 || step == settings.steps
 }
 
-/// Trains `model`, whose parameters are `varmap`, on `data`.
+/// Everything about a run in progress that is not the weights: what a
+/// stopped run needs to continue as if it had never stopped (M7).
+pub struct TrainState {
+    /// AdamW with its moments and update count.
+    pub opt: AdamW,
+    /// Draws the training batches, and nothing else.
+    pub rng: Rng,
+    /// The step the loop takes next. 0 for a fresh run.
+    pub next_step: usize,
+    /// Lowest val loss measured so far, so `best/` is only ever replaced by
+    /// a better model, across a resume too.
+    pub best_val: Option<f64>,
+}
+
+impl TrainState {
+    /// A run that has not started: zero moments, the seed's first batch.
+    pub fn fresh(varmap: &VarMap, settings: &TrainSettings) -> Result<Self> {
+        Ok(TrainState {
+            opt: AdamW::new(varmap, AdamWParams::default())?,
+            rng: Rng::new(settings.seed),
+            next_step: 0,
+            best_val: None,
+        })
+    }
+}
+
+/// The generator for the loss estimate at `step`.
 ///
-/// `on_step` runs after every step and sees a [`StepReport`]. It is where
-/// the caller hangs a progress bar and saves checkpoints, so neither needs
-/// a loop of its own. Returning `ControlFlow::Break` ends the run after that
-/// step, for early stopping. An error from `on_step` (a checkpoint that
-/// cannot be written) ends it too, and is returned.
+/// Separate from the training generator on purpose. If evaluation drew from
+/// the training sequence, every evaluation would shift which batches the
+/// following steps see: changing `eval_every`, or extending a finished run
+/// (whose last step was an extra evaluation), would change the training
+/// trajectory. Derived from seed and step, it needs no saved state.
+fn eval_rng(settings: &TrainSettings, step: usize) -> Rng {
+    // Odd multiplier: distinct steps give distinct seeds.
+    Rng::new(settings.seed ^ (step as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+/// Trains `model`, whose parameters are `varmap`, on `data`, from wherever
+/// `state` stands to `settings.steps`.
+///
+/// `on_step` runs after every step and sees a [`StepReport`] and the state
+/// after that step. It is where the caller hangs a progress bar and saves
+/// checkpoints, so neither needs a loop of its own. Returning
+/// `ControlFlow::Break` ends the run after that step, for early stopping.
+/// An error from `on_step` (a checkpoint that cannot be written) ends it
+/// too, and is returned.
 ///
 /// Returns the last losses measured, `None` only if no evaluation ran.
 pub fn train(
     model: &impl LanguageModel,
-    varmap: &VarMap,
     data: &Dataset,
     settings: &TrainSettings,
+    state: &mut TrainState,
     device: &Device,
-    mut on_step: impl FnMut(&StepReport) -> Result<ControlFlow<()>>,
+    mut on_step: impl FnMut(&StepReport, &TrainState) -> Result<ControlFlow<()>>,
 ) -> Result<Option<Losses>> {
     let shape = BatchShape {
         batch: settings.batch,
         block: model.block_size(),
     }; // [B, T]
-    let mut opt = AdamW::new(
-        varmap.all_vars(),
-        ParamsAdamW {
-            lr: learning_rate(0, settings.lr, settings.warmup_steps),
-            ..Default::default()
-        },
-    )?;
-    let mut rng = Rng::new(settings.seed);
 
     let mut last = None;
     let mut train_time = Duration::ZERO;
-    for step in 0..=settings.steps {
+    let first = state.next_step;
+    for step in first..=settings.steps {
         let t0 = Instant::now();
-        opt.set_learning_rate(learning_rate(step, settings.lr, settings.warmup_steps));
-        let (x, y) = data.batch(Split::Train, shape, &mut rng, device)?; // [B, T] each
+        state.opt.params.lr = learning_rate(step, settings.lr, settings.warmup_steps);
+        let (x, y) = data.batch(Split::Train, shape, &mut state.rng, device)?; // [B, T] each
         let loss = model.loss(&x, &y, Mode::Train)?;
-        opt.backward_step(&loss)?;
+        state.opt.backward_step(&loss)?;
         train_time += t0.elapsed();
+        state.next_step = step + 1;
 
+        let mut is_best = false;
         let losses = if is_eval_step(step, settings) {
             let n = settings.eval_batches;
+            let mut rng = eval_rng(settings, step);
             let train = estimate_loss(model, data, Split::Train, n, shape, &mut rng, device)?;
             let val = estimate_loss(model, data, Split::Val, n, shape, &mut rng, device)?;
+            if state.best_val.is_none_or(|best| val < best) {
+                state.best_val = Some(val);
+                is_best = true;
+            }
             last = Some(Losses { train, val });
             last
         } else {
@@ -130,9 +174,10 @@ pub fn train(
             step,
             steps: settings.steps,
             losses,
-            secs_per_step: train_time.as_secs_f64() / (step + 1) as f64,
+            is_best,
+            secs_per_step: train_time.as_secs_f64() / (step + 1 - first) as f64,
         };
-        if on_step(&report)?.is_break() {
+        if on_step(&report, state)?.is_break() {
             break;
         }
     }
@@ -178,6 +223,28 @@ impl RunLog {
         }
         let mut file = std::fs::File::create(path).map_err(candle_core::Error::wrap)?;
         writeln!(file, "{LOG_HEADER}").map_err(candle_core::Error::wrap)?;
+        Ok(RunLog { file: Some(file) })
+    }
+
+    /// The log for a run in `state`: a new file for a fresh run, the
+    /// existing file continued for a resumed one, so a resumed run's log
+    /// holds the whole run.
+    pub fn for_run(path: Option<&std::path::Path>, state: &TrainState) -> Result<Self> {
+        if state.next_step == 0 {
+            return Self::create(path);
+        }
+        let Some(path) = path else {
+            return Ok(RunLog { file: None });
+        };
+        let exists = path.exists();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(candle_core::Error::wrap)?;
+        if !exists {
+            writeln!(file, "{LOG_HEADER}").map_err(candle_core::Error::wrap)?;
+        }
         Ok(RunLog { file: Some(file) })
     }
 
@@ -237,6 +304,18 @@ mod tests {
         (model, varmap, Dataset::new(tokens, 3, 0.1))
     }
 
+    /// `train` from a fresh state.
+    fn run(
+        model: &Gpt,
+        varmap: &VarMap,
+        data: &Dataset,
+        settings: &TrainSettings,
+        on_step: impl FnMut(&StepReport, &TrainState) -> Result<ControlFlow<()>>,
+    ) -> Result<Option<Losses>> {
+        let mut state = TrainState::fresh(varmap, settings)?;
+        train(model, data, settings, &mut state, &Device::Cpu, on_step)
+    }
+
     fn toy_settings(steps: usize) -> TrainSettings {
         TrainSettings {
             steps,
@@ -253,17 +332,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pllm-runlog-{}.csv", std::process::id()));
         let (model, varmap, data) = toy();
         let mut log = RunLog::create(Some(&path)).unwrap();
-        train(
-            &model,
-            &varmap,
-            &data,
-            &toy_settings(12),
-            &Device::Cpu,
-            |r| {
-                log.record(r)?;
-                Ok(ControlFlow::Continue(()))
-            },
-        )
+        run(&model, &varmap, &data, &toy_settings(12), |r, _| {
+            log.record(r)?;
+            Ok(ControlFlow::Continue(()))
+        })
         .unwrap();
         drop(log);
 
@@ -284,6 +356,95 @@ mod tests {
         }
     }
 
+    /// The limit of M7, shown rather than claimed: candle draws dropout
+    /// masks from its own generator, which cannot be seeded (D6). Two runs
+    /// with the same initial weights and the same seed differ as soon as
+    /// dropout is on, so a run with dropout cannot be resumed exactly
+    /// either. At dropout 0 the same pair is identical.
+    #[test]
+    fn same_seed_same_weights_differ_only_with_dropout() {
+        let losses_of_twins = |dropout: f32| {
+            let cfg = Config {
+                vocab_size: 3,
+                block_size: 8,
+                n_embd: 16,
+                n_head: 2,
+                n_layer: 1,
+                dropout,
+            };
+            let dev = Device::Cpu;
+            let (a_vars, b_vars) = (VarMap::new(), VarMap::new());
+            let a = Gpt::new(&cfg, VarBuilder::from_varmap(&a_vars, DType::F32, &dev)).unwrap();
+            let b = Gpt::new(&cfg, VarBuilder::from_varmap(&b_vars, DType::F32, &dev)).unwrap();
+            {
+                let from = a_vars.data().lock().unwrap();
+                let to = b_vars.data().lock().unwrap();
+                for (name, var) in from.iter() {
+                    to[name].set(&var.as_tensor().copy().unwrap()).unwrap();
+                }
+            }
+            let (_, _, data) = toy();
+            let final_loss = |model: &Gpt, vars: &VarMap| {
+                run(model, vars, &data, &toy_settings(10), |_, _| {
+                    Ok(ControlFlow::Continue(()))
+                })
+                .unwrap()
+                .unwrap()
+            };
+            (final_loss(&a, &a_vars), final_loss(&b, &b_vars))
+        };
+
+        let (a, b) = losses_of_twins(0.0);
+        assert_eq!(a, b, "without dropout the twins must agree");
+        let (a, b) = losses_of_twins(0.3);
+        assert_ne!(a, b, "with dropout candle's unseeded masks must show");
+    }
+
+    #[test]
+    fn a_resumed_run_appends_to_its_log() {
+        let path =
+            std::env::temp_dir().join(format!("pllm-runlog-resume-{}.csv", std::process::id()));
+        let (model, varmap, data) = toy();
+        let settings = toy_settings(12);
+        let mut state = TrainState::fresh(&varmap, &settings).unwrap();
+        let mut log = RunLog::for_run(Some(&path), &state).unwrap();
+        train(
+            &model,
+            &data,
+            &toy_settings(5),
+            &mut state,
+            &Device::Cpu,
+            |r, _| {
+                log.record(r)?;
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        drop(log);
+
+        let mut log = RunLog::for_run(Some(&path), &state).unwrap();
+        train(
+            &model,
+            &data,
+            &settings,
+            &mut state,
+            &Device::Cpu,
+            |r, _| {
+                log.record(r)?;
+                Ok(ControlFlow::Continue(()))
+            },
+        )
+        .unwrap();
+        drop(log);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let steps: Vec<&str> = text.lines().map(|l| l.split(',').next().unwrap()).collect();
+        // One header, then the first part's evaluations (0, 5), then the
+        // resumed part's (10, 12).
+        assert_eq!(steps, vec!["step", "0", "5", "10", "12"]);
+    }
+
     #[test]
     fn eval_steps_are_every_nth_and_the_last() {
         let s = TrainSettings {
@@ -300,20 +461,13 @@ mod tests {
         let (model, varmap, data) = toy();
         let mut steps = Vec::new();
         let mut evals = Vec::new();
-        let last = train(
-            &model,
-            &varmap,
-            &data,
-            &toy_settings(12),
-            &Device::Cpu,
-            |r| {
-                steps.push(r.step);
-                if let Some(l) = r.losses {
-                    evals.push((r.step, l));
-                }
-                Ok(ControlFlow::Continue(()))
-            },
-        )
+        let last = run(&model, &varmap, &data, &toy_settings(12), |r, _| {
+            steps.push(r.step);
+            if let Some(l) = r.losses {
+                evals.push((r.step, l));
+            }
+            Ok(ControlFlow::Continue(()))
+        })
         .unwrap();
 
         assert_eq!(steps, (0..=12).collect::<Vec<_>>());
@@ -328,19 +482,12 @@ mod tests {
         // 0.347. 150 steps at lr 3e-3 get well below uniform.
         let (model, varmap, data) = toy();
         let mut first = None;
-        let last = train(
-            &model,
-            &varmap,
-            &data,
-            &toy_settings(150),
-            &Device::Cpu,
-            |r| {
-                if first.is_none() {
-                    first = r.losses;
-                }
-                Ok(ControlFlow::Continue(()))
-            },
-        )
+        let last = run(&model, &varmap, &data, &toy_settings(150), |r, _| {
+            if first.is_none() {
+                first = r.losses;
+            }
+            Ok(ControlFlow::Continue(()))
+        })
         .unwrap()
         .unwrap();
 
@@ -353,21 +500,14 @@ mod tests {
     fn break_ends_the_run_after_that_step() {
         let (model, varmap, data) = toy();
         let mut seen = Vec::new();
-        train(
-            &model,
-            &varmap,
-            &data,
-            &toy_settings(12),
-            &Device::Cpu,
-            |r| {
-                seen.push(r.step);
-                Ok(if r.step == 3 {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                })
-            },
-        )
+        run(&model, &varmap, &data, &toy_settings(12), |r, _| {
+            seen.push(r.step);
+            Ok(if r.step == 3 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })
         .unwrap();
         assert_eq!(seen, vec![0, 1, 2, 3]);
     }
@@ -376,17 +516,10 @@ mod tests {
     fn an_error_from_the_callback_ends_the_run() {
         let (model, varmap, data) = toy();
         let mut calls = 0;
-        let out = train(
-            &model,
-            &varmap,
-            &data,
-            &toy_settings(12),
-            &Device::Cpu,
-            |_| {
-                calls += 1;
-                candle_core::bail!("disk full")
-            },
-        );
+        let out = run(&model, &varmap, &data, &toy_settings(12), |_, _| {
+            calls += 1;
+            candle_core::bail!("disk full")
+        });
         assert!(out.is_err());
         assert_eq!(calls, 1);
     }

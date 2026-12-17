@@ -8,7 +8,7 @@
 Milestones are sequential. Each is independently runnable and independently
 instructive. Do not start the next before the previous passes its tests.
 
-State on 2026-12-16: **M1 to M6 done, plus the M3.5 consolidation**
+State on 2026-12-17: **M1 to M7 done, plus the M3.5 consolidation**
 ([history/m3-5-consolidation.md](history/m3-5-consolidation.md)). M1: 2.35
 bytes/token on 11 MB of German news. M2: XOR converges, gradients verified
 numerically. M3: bigram val loss 4.58 against a unigram baseline of 6.20.
@@ -24,7 +24,10 @@ the book's *Experiments* page; the model is calibrated at τ = 1, the
 softmax bottleneck binds below C = 256 at zero blocks, German and English
 cost the same bits per byte
 ([history/m6-experiments.md](history/m6-experiments.md)). M7 (resume) and
-M8 (n-grams) were added to intent.md the same day.
+M8 (n-grams) were added to intent.md the same day. M7, 2026-12-17: our own
+AdamW (bit-identical to candle's), `pllm train --resume`, and a stopped
+and resumed run that ends on exactly the weights of one that never stopped
+([history/m7-resume.md](history/m7-resume.md)). Next up is M8.
 
 ---
 
@@ -322,10 +325,10 @@ Measured, details in the book and
 
 ### Definition of done
 
-- [ ] A checkpoint carries what a continuation needs beyond the weights:
+- [x] A checkpoint carries what a continuation needs beyond the weights:
       AdamW's moments, the step, the batch sampler's RNG state
-- [ ] `pllm train --resume <checkpoint>` continues from there
-- [ ] Test: N steps, stop, resume to 2N gives the same weights as 2N
+- [x] `pllm train --resume <checkpoint>` continues from there
+- [x] Test: N steps, stop, resume to 2N gives the same weights as 2N
       without stopping
 
 ### What you will observe
