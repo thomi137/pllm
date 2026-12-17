@@ -17,9 +17,9 @@ of their own.
 
 Typical result: 30k–100k vocabulary entries at roughly four bytes per token.
 
-BPE began as a compression algorithm ([Gage 1994](references.md#gage1994))
+BPE began as a compression algorithm ([Gage 1994][gage1994])
 and was adapted to neural machine translation by
-[Sennrich et al. (2015)](references.md#sennrich2015).
+[Sennrich et al. (2015)][sennrich2015].
 
 ## Training the merge table
 
@@ -201,3 +201,5 @@ A consequence for generation: a token can end **mid-UTF-8**. The first byte
 of `ü` is a legal token on its own. A decoder must therefore tolerate
 incomplete sequences — lossy conversion during streaming, with a buffer that
 emits only complete characters.
+
+{{#include links.md}}
