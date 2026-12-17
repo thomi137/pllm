@@ -390,6 +390,31 @@ as `plotters`; referencing a system font instead of embedding one.
   embedding guarantees the face. Cost: about 57 kB per figure. The KaTeX
   fonts are under the MIT licence (`crates/plot/fonts/LICENSE`).
 
-**Limit.** The ink colours are for light pages; `--transparent` on a dark
-theme would put dark text on a dark ground. A dark variant needs its own
-colour set and is not built.
+**Dark pages.** Every figure is drawn twice, `<name>.svg` and
+`<name>-dark.svg`. The dark set is chosen, not inverted: surface #191919,
+its own inks, and the same hues at steps that pass against the dark
+surface. The ramp runs dark to light there, so "more blocks" stays "more
+contrast". The book shows both `<img>` tags. A rule in `book/theme/head.hbs`
+hides the one that does not match mdbook's theme class on `<html>` (coal,
+navy and ayu count as dark).
+
+**Checked against the dataviz rules (2026-12-17).** Every colour is a value
+of the dataviz reference palette (categorical slots 1–2, blue steps
+250/350/500/700, light-mode inks). Its validator passes the blue/orange
+pair (colour-blind ΔE 26.6, normal-vision ΔE 35.2). It warns on orange's
+2.88:1 contrast, which value labels and a legend relieve. It passes the
+depth ramp as ordinal. Five mark deviations were fixed:
+
+- the width figure's single series moved from orange to slot 1;
+- the corpus bars went from 56 px to the 24 px cap, with an 8 px pair gap
+  so the value labels clear each other;
+- reference lines are now 1.5 px, dashed 6/4, in the secondary ink;
+- depth end dots are now 8 px across;
+- the temperature minimum next to τ = 1 now gets a leader line instead of
+  a second dot.
+
+The histogram keeps wide touching bins on purpose. The dark palette passes
+the validator in dark mode: blue #338ced and orange #e76624 on #191919 pass
+all checks, and ramp #1b64be..#b6d5f8 passes as ordinal. Every figure on
+the Experiments page has alt text that carries its values, and E1 and E2,
+which had none, now have tables.

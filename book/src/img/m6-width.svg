@@ -18,19 +18,19 @@
 <text x="540.0" y="318.0" text-anchor="middle" fill="#666666" font-size="12">512</text>
 <text x="316.0" y="338.0" text-anchor="middle" fill="#666666" font-size="13">width <tspan font-family="KaTeX_Math" font-style="italic">C</tspan> (log scale)</text>
 <text transform="translate(24.0,170.0) rotate(-90)" text-anchor="middle" fill="#666666" font-size="13">val loss after 1500 steps</text>
-<line x1="72.0" y1="196.0" x2="560.0" y2="196.0" stroke="#666666" stroke-dasharray="4 4"/>
+<line x1="72.0" y1="196.0" x2="560.0" y2="196.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
 <text x="76.0" y="190.0" text-anchor="start" fill="#666666" font-size="12">bigram (M3, rank <tspan font-family="KaTeX_Math" font-style="italic">V</tspan>) 4.58</text>
-<polyline fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="92.0,53.2 204.0,132.1 316.0,175.9 428.0,204.8 540.0,206.7"/>
-<circle cx="92.0" cy="55.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="92.0" cy="51.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="204.0" cy="130.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="204.0" cy="133.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="316.0" cy="177.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="316.0" cy="174.6" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="428.0" cy="207.2" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="428.0" cy="202.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="540.0" cy="208.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<circle cx="540.0" cy="205.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polyline fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="92.0,53.2 204.0,132.1 316.0,175.9 428.0,204.8 540.0,206.7"/>
+<circle cx="92.0" cy="55.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="92.0" cy="51.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="204.0" cy="130.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="204.0" cy="133.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="316.0" cy="177.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="316.0" cy="174.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="428.0" cy="207.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="428.0" cy="202.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="540.0" cy="208.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="540.0" cy="205.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
 <text x="550.0" y="210.7" text-anchor="start" fill="#191919" font-size="13">0 blocks</text>
 <text x="72.0" y="24.0" text-anchor="start" fill="#191919" font-size="14">Bigram through a rank-<tspan font-family="KaTeX_Math" font-style="italic">C</tspan> bottleneck: val loss against width, two runs per <tspan font-family="KaTeX_Math" font-style="italic">C</tspan></text>
 </svg>

@@ -79,9 +79,28 @@ Two measurements:
 $\tau = 1.05$. Greedy decoding ($\tau = 0$) repeats **72.9 %** of its
 4-grams; real text repeats 4.7 %.
 
-![Val loss against temperature](img/m6-temperature.svg)
+<img class="fig-light" src="img/m6-temperature.svg" alt="Val loss against temperature: 7.54 at τ = 0.3, falling steeply to a minimum of 3.990 at τ = 1.05 (3.995 at τ = 1), then rising gently to 4.52 at τ = 2.">
+<img class="fig-dark" src="img/m6-temperature-dark.svg" alt="Val loss against temperature: 7.54 at τ = 0.3, falling steeply to a minimum of 3.990 at τ = 1.05 (3.995 at τ = 1), then rising gently to 4.52 at τ = 2.">
 
-![Repetition by sampler](img/m6-repetition.svg)
+| $\tau$ | 0.3 | 0.5 | 0.75 | 1.0 | 1.05 | 1.25 | 1.5 | 1.75 | 2.0 |
+|---|---|---|---|---|---|---|---|---|---|
+| val loss | 7.536 | 5.111 | 4.207 | 3.995 | **3.990** | 4.033 | 4.172 | 4.346 | 4.525 |
+
+<img class="fig-light" src="img/m6-repetition.svg" alt="Share of repeated 4-grams by sampler: greedy 72.9 %, τ 0.25 10.0 %, real text 4.7 %, τ 0.5 1.5 %, everything from τ 0.75 up, top-k 40 and top-p 0.9 below 0.3 %.">
+<img class="fig-dark" src="img/m6-repetition-dark.svg" alt="Share of repeated 4-grams by sampler: greedy 72.9 %, τ 0.25 10.0 %, real text 4.7 %, τ 0.5 1.5 %, everything from τ 0.75 up, top-k 40 and top-p 0.9 below 0.3 %.">
+
+| sampler | repeated 4-grams |
+|---|---|
+| real text | 4.73 % |
+| greedy | **72.91 %** |
+| $\tau = 0.25$ | 10.04 % |
+| $\tau = 0.5$ | 1.55 % |
+| $\tau = 0.75$ | 0.23 % |
+| $\tau = 1.0$ | 0.05 % |
+| $\tau = 1.25$ | 0.03 % |
+| $\tau = 1.5$ | 0 % |
+| top-$k$ 40 | 0.05 % |
+| top-$p$ 0.9 | 0.10 % |
 
 **Conclusion.** The model is calibrated: dividing the logits by anything
 other than about 1 makes the predictions worse, sharply below 1 (7.5 at
@@ -123,7 +142,22 @@ whose probability reaches $p = 0.9$ (`sampling::nucleus_len`).
 **Number.** Only **26.6 %** of positions need 40 tokens or fewer. The most
 common size is 129 to 256 tokens; 3 % of positions need a single token.
 
-![Nucleus sizes at p = 0.9](img/m6-nucleus.svg)
+<img class="fig-light" src="img/m6-nucleus.svg" alt="Nucleus sizes at p = 0.9 over 102,400 positions: 3.0 % need one token, the share grows with size to a peak of 36.2 % at 129 to 256 tokens, 1.4 % need 257 to 512, none more.">
+<img class="fig-dark" src="img/m6-nucleus-dark.svg" alt="Nucleus sizes at p = 0.9 over 102,400 positions: 3.0 % need one token, the share grows with size to a peak of 36.2 % at 129 to 256 tokens, 1.4 % need 257 to 512, none more.">
+
+| tokens in the nucleus | positions | share |
+|---|---|---|
+| 1 | 3,121 | 3.0 % |
+| 2 | 1,301 | 1.3 % |
+| 3–4 | 2,176 | 2.1 % |
+| 5–8 | 2,552 | 2.5 % |
+| 9–16 | 3,951 | 3.9 % |
+| 17–32 | 8,122 | 7.9 % |
+| 33–64 | 16,278 | 15.9 % |
+| 65–128 | 26,357 | 25.7 % |
+| 129–256 | 37,089 | **36.2 %** |
+| 257–512 | 1,453 | 1.4 % |
+| 513 or more | 0 | 0 % |
 
 **Conclusion.** The spread is two orders of magnitude, so no single $k$
 fits. A $k$ of 40 cuts off part of the top 90 % at three positions out of
@@ -159,7 +193,8 @@ loop at the top of the page, second loop.
 | mean | 4.964 | 4.752 | 4.634 | 4.556 | 4.551 |
 | noise $\lvert a - b \rvert$ | 0.010 | 0.008 | 0.007 | 0.013 | 0.008 |
 
-![Width sweep at zero layers](img/m6-width.svg)
+<img class="fig-light" src="img/m6-width.svg" alt="Width sweep at zero layers: mean val loss 4.964 at C = 32, 4.752 at 64, 4.634 at 128, 4.556 at 256, 4.551 at 512.">
+<img class="fig-dark" src="img/m6-width-dark.svg" alt="Width sweep at zero layers: mean val loss 4.964 at C = 32, 4.752 at 64, 4.634 at 128, 4.556 at 256, 4.551 at 512.">
 
 **Conclusion.** The bottleneck is real and it binds below $C = 256$. Each
 halving of $C$ from 256 down costs 0.08, 0.12, then 0.21 nats, all ten to
@@ -226,7 +261,8 @@ $$
 
 (± is the noise $|a - b|$ of the pair; the losses are means of two runs.)
 
-![German against English in bits per byte](img/m6-corpus.svg)
+<img class="fig-light" src="img/m6-corpus.svg" alt="Bits per byte, German against English: unigram 3.39 and 3.39, 0 blocks 2.50 and 2.52, 4 blocks 2.18 and 2.17.">
+<img class="fig-dark" src="img/m6-corpus-dark.svg" alt="Bits per byte, German against English: unigram 3.39 and 3.39, 0 blocks 2.50 and 2.52, 4 blocks 2.18 and 2.17.">
 
 **Conclusion.** At four blocks the two languages cost the same: 2.177
 against 2.168 bits per byte, a difference of 0.009 where the rule asks for
@@ -268,7 +304,8 @@ the top of the page, first loop.
 | mean | 4.556 | 4.289 | 4.197 | 3.977 |
 | noise $\lvert a - b \rvert$ | 0.013 | 0.001 | **0.103** | 0.020 |
 
-![Depth sweep](img/m6-depth.svg)
+<img class="fig-light" src="img/m6-depth.svg" alt="Val loss by depth over 1,500 steps: final mean 4.556 with 0 blocks, 4.289 with 1, 4.197 with 2, 3.977 with 4; only 0 blocks stays near the bigram line at 4.58.">
+<img class="fig-dark" src="img/m6-depth-dark.svg" alt="Val loss by depth over 1,500 steps: final mean 4.556 with 0 blocks, 4.289 with 1, 4.197 with 2, 3.977 with 4; only 0 blocks stays near the bigram line at 4.58.">
 
 **Conclusion.** The first block buys 0.27 nats; the next three together buy
 0.31. A single block is the step from "the previous token" to "any of the

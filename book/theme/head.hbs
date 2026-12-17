@@ -26,4 +26,15 @@
   .menu-bar {
       font-family: 'Inter', 'Liberation Sans', 'Noto Sans', sans-serif;
   }
+
+  /* Every figure exists twice (pllm-plot draws a light and a dark palette,
+     not one inverted). Show the one that matches mdbook's theme class on
+     <html>: coal, navy and ayu are its dark themes. */
+  img.fig-dark { display: none; }
+  html.coal img.fig-light,
+  html.navy img.fig-light,
+  html.ayu img.fig-light { display: none; }
+  html.coal img.fig-dark,
+  html.navy img.fig-dark,
+  html.ayu img.fig-dark { display: inline; }
 </style>

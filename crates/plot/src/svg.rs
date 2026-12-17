@@ -10,15 +10,72 @@
 //! as LaTeX sets a variable. `"$τ$ = 1"` comes out as an italic τ and an
 //! upright "= 1". Write the Greek letter itself, not a TeX command.
 
-pub const INK: &str = "#191919";
-pub const INK2: &str = "#666666";
-pub const GRID: &str = "#e7e7e7";
-pub const AXIS: &str = "#c2c2c2";
-pub const BLUE: &str = "#257de0";
-pub const ORANGE: &str = "#f47230";
-/// One hue, light to dark, for an ordered quantity such as depth.
-pub const RAMP: [&str; 4] = ["#84b9f3", "#519ced", "#2370cd", "#0e3d7e"];
-const WHITE: &str = "#ffffff";
+/// The colours of one theme. Every value is from the dataviz reference
+/// palette, light and dark columns, checked with its validator (design.md
+/// D12): text inks, chrome greys, categorical slots 1 and 2, and a blue
+/// ramp for an ordered quantity.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Colors {
+    /// The card behind the figure, and the ring around a dot.
+    pub surface: &'static str,
+    /// Titles, labels, values.
+    pub ink: &'static str,
+    /// Tick labels, axis titles, reference lines.
+    pub ink2: &'static str,
+    /// Gridlines and the card's border.
+    pub grid: &'static str,
+    /// The baseline.
+    pub axis: &'static str,
+    /// Categorical slot 1.
+    pub blue: &'static str,
+    /// Categorical slot 2.
+    pub orange: &'static str,
+    /// One hue for an ordered quantity such as depth: the first step is the
+    /// weakest, the last the strongest, which on light is darkest and on
+    /// dark is lightest.
+    pub ramp: [&'static str; 4],
+}
+
+pub const LIGHT: Colors = Colors {
+    surface: "#ffffff",
+    ink: "#191919",
+    ink2: "#666666",
+    grid: "#e7e7e7",
+    axis: "#c2c2c2",
+    blue: "#257de0",
+    orange: "#f47230",
+    ramp: ["#84b9f3", "#519ced", "#2370cd", "#0e3d7e"],
+};
+
+/// The same hues stepped for the dark surface: a dark theme is chosen, not
+/// a light one inverted. The ramp runs dark to light, so "more" stays "more
+/// contrast"; its darkest step clears 3:1 on the surface.
+pub const DARK: Colors = Colors {
+    surface: "#191919",
+    ink: "#efefef",
+    ink2: "#9c9c9c",
+    grid: "#303030",
+    axis: "#474747",
+    blue: "#338ced",
+    orange: "#e76624",
+    ramp: ["#1b64be", "#338ced", "#6aabf1", "#b6d5f8"],
+};
+
+/// Which page the figure is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub fn colors(self) -> &'static Colors {
+        match self {
+            Theme::Light => &LIGHT,
+            Theme::Dark => &DARK,
+        }
+    }
+}
 
 const MAIN_FONT: &[u8] = include_bytes!("../fonts/KaTeX_Main-Regular.woff2");
 const MATH_FONT: &[u8] = include_bytes!("../fonts/KaTeX_Math-Italic.woff2");
@@ -29,12 +86,19 @@ const FONT_STACK: &str = "KaTeX_Main, 'Latin Modern Roman', 'CMU Serif', serif";
 /// What sits behind the figure.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Background {
-    /// A white card with a light border; reads on any page.
-    White,
-    /// Nothing: the page shows through. Text and lines stay dark, so this
-    /// is for light pages. The white rings around dots are left out, since
-    /// they would show as white circles on a coloured page.
+    /// A card in the theme's surface colour, with a hairline border.
+    Card,
+    /// Nothing: the page shows through. The surface-coloured rings around
+    /// dots are left out too, since on another ground they would show as
+    /// circles of the wrong colour.
     Transparent,
+}
+
+/// How a figure is drawn: for which theme, on what.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Style {
+    pub theme: Theme,
+    pub background: Background,
 }
 
 #[derive(Clone, Copy)]
@@ -69,17 +133,24 @@ pub struct Canvas {
     width: f64,
     height: f64,
     background: Background,
+    colors: &'static Colors,
     body: String,
 }
 
 impl Canvas {
-    pub fn new(width: f64, height: f64, background: Background) -> Canvas {
+    pub fn new(width: f64, height: f64, style: Style) -> Canvas {
         Canvas {
             width,
             height,
-            background,
+            background: style.background,
+            colors: style.theme.colors(),
             body: String::new(),
         }
+    }
+
+    /// The theme's colours, for the figure to draw with.
+    pub fn colors(&self) -> &'static Colors {
+        self.colors
     }
 
     pub fn text(&mut self, x: f64, y: f64, s: &str, anchor: Anchor, ink: &str, size: f64) {
@@ -98,9 +169,11 @@ impl Canvas {
         ));
     }
 
+    /// A hairline, or with `dashed` a reference line: 1.5 px, 6 on 4 off,
+    /// the dataviz spec for a limit, target or baseline to read against.
     pub fn line(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, color: &str, dashed: bool) {
         let dash = if dashed {
-            " stroke-dasharray=\"4 4\""
+            " stroke-width=\"1.5\" stroke-dasharray=\"6 4\""
         } else {
             ""
         };
@@ -142,7 +215,7 @@ impl Canvas {
     /// from a line or a neighbouring dot beneath it.
     pub fn dot(&mut self, x: f64, y: f64, color: &str, r: f64) {
         let ring = match self.background {
-            Background::White => format!(" stroke=\"{WHITE}\" stroke-width=\"2\""),
+            Background::Card => format!(" stroke=\"{}\" stroke-width=\"2\"", self.colors.surface),
             Background::Transparent => String::new(),
         };
         self.body.push_str(&format!(
@@ -194,10 +267,12 @@ impl Canvas {
     pub fn finish(self, title: &str, desc: &str) -> String {
         let (w, h) = (self.width, self.height);
         let card = match self.background {
-            Background::White => format!(
-                "<rect x=\"0.5\" y=\"0.5\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"{WHITE}\" stroke=\"{GRID}\"/>\n",
+            Background::Card => format!(
+                "<rect x=\"0.5\" y=\"0.5\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"{}\" stroke=\"{}\"/>\n",
                 w - 1.0,
-                h - 1.0
+                h - 1.0,
+                self.colors.surface,
+                self.colors.grid
             ),
             Background::Transparent => String::new(),
         };
@@ -320,23 +395,58 @@ mod tests {
         assert_eq!(rich("no maths"), "no maths");
     }
 
-    #[test]
-    fn transparent_leaves_out_every_white_fill() {
-        let mut c = Canvas::new(100.0, 50.0, Background::Transparent);
-        c.dot(10.0, 10.0, BLUE, 4.0);
-        let s = c.finish("t", "d");
-        assert!(!s.contains(WHITE));
+    const CARD_LIGHT: Style = Style {
+        theme: Theme::Light,
+        background: Background::Card,
+    };
 
-        let mut c = Canvas::new(100.0, 50.0, Background::White);
-        c.dot(10.0, 10.0, BLUE, 4.0);
-        assert!(c.finish("t", "d").contains(WHITE));
+    #[test]
+    fn transparent_leaves_out_every_surface_fill() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let surface = theme.colors().surface;
+            let mut c = Canvas::new(
+                100.0,
+                50.0,
+                Style {
+                    theme,
+                    background: Background::Transparent,
+                },
+            );
+            c.dot(10.0, 10.0, theme.colors().blue, 4.0);
+            assert!(!c.finish("t", "d").contains(surface), "{theme:?}");
+
+            let mut c = Canvas::new(
+                100.0,
+                50.0,
+                Style {
+                    theme,
+                    background: Background::Card,
+                },
+            );
+            c.dot(10.0, 10.0, theme.colors().blue, 4.0);
+            assert!(c.finish("t", "d").contains(surface), "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn the_dark_theme_is_its_own_palette_not_an_inversion() {
+        // Same roles, different steps: nothing is shared between the two
+        // except by deliberate choice (the dark ramp reuses light slot 1's
+        // neighbour #338ced as a ramp step, which is the dark slot 1).
+        assert_ne!(LIGHT.surface, DARK.surface);
+        assert_ne!(LIGHT.ink, DARK.ink);
+        assert_ne!(LIGHT.blue, DARK.blue);
+        assert_eq!(DARK.ramp[1], DARK.blue);
+        // Each theme's text ink is the other's surface, near enough to
+        // read: the card and the type swap, they are not tinted.
+        assert_eq!(LIGHT.ink, DARK.surface);
     }
 
     #[test]
     fn a_bar_with_no_height_draws_nothing() {
-        let mut c = Canvas::new(100.0, 50.0, Background::White);
-        c.bar_up(0.0, 40.0, 10.0, 0.0, BLUE);
-        c.bar_right(0.0, 0.0, 0.0, 10.0, BLUE);
+        let mut c = Canvas::new(100.0, 50.0, CARD_LIGHT);
+        c.bar_up(0.0, 40.0, 10.0, 0.0, LIGHT.blue);
+        c.bar_right(0.0, 0.0, 0.0, 10.0, LIGHT.blue);
         assert!(!c.finish("t", "d").contains("<path"));
     }
 }

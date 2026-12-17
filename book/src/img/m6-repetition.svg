@@ -21,7 +21,7 @@
 <text x="530.0" y="352.0" text-anchor="middle" fill="#666666" font-size="12">70%</text>
 <line x1="590.0" y1="58.0" x2="590.0" y2="334.0" stroke="#e7e7e7"/>
 <text x="590.0" y="352.0" text-anchor="middle" fill="#666666" font-size="12">80%</text>
-<line x1="138.4" y1="54.0" x2="138.4" y2="334.0" stroke="#191919" stroke-dasharray="4 4"/>
+<line x1="138.4" y1="54.0" x2="138.4" y2="334.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
 <text x="142.4" y="52.0" text-anchor="start" fill="#191919" font-size="12">real text 4.7%</text>
 <path d="M110.0,64.0 h433.4 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-433.4 z" fill="#257de0"/>
 <text x="100.0" y="79.0" text-anchor="end" fill="#191919" font-size="13">greedy</text>

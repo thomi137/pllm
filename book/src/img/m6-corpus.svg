@@ -19,20 +19,20 @@
 <text x="64.0" y="92.0" text-anchor="end" fill="#666666" font-size="12">3.0</text>
 <line x1="72.0" y1="56.0" x2="610.0" y2="56.0" stroke="#e7e7e7"/>
 <text x="64.0" y="60.0" text-anchor="end" fill="#666666" font-size="12">3.5</text>
-<path d="M104.7,280.0 v-212.8 a4,4 0 0 1 4,-4 h48.0 a4,4 0 0 1 4,4 v212.8 z" fill="#257de0"/>
-<text x="132.7" y="57.2" text-anchor="middle" fill="#191919" font-size="12">3.39</text>
-<path d="M162.7,280.0 v-212.7 a4,4 0 0 1 4,-4 h48.0 a4,4 0 0 1 4,4 v212.7 z" fill="#f47230"/>
-<text x="190.7" y="57.3" text-anchor="middle" fill="#191919" font-size="12">3.39</text>
+<path d="M133.7,280.0 v-212.8 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v212.8 z" fill="#257de0"/>
+<text x="145.7" y="57.2" text-anchor="middle" fill="#191919" font-size="12">3.39</text>
+<path d="M165.7,280.0 v-212.7 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v212.7 z" fill="#f47230"/>
+<text x="177.7" y="57.3" text-anchor="middle" fill="#191919" font-size="12">3.39</text>
 <text x="161.7" y="300.0" text-anchor="middle" fill="#191919" font-size="13">unigram</text>
-<path d="M284.0,280.0 v-155.8 a4,4 0 0 1 4,-4 h48.0 a4,4 0 0 1 4,4 v155.8 z" fill="#257de0"/>
-<text x="312.0" y="114.2" text-anchor="middle" fill="#191919" font-size="12">2.50</text>
-<path d="M342.0,280.0 v-157.6 a4,4 0 0 1 4,-4 h48.0 a4,4 0 0 1 4,4 v157.6 z" fill="#f47230"/>
-<text x="370.0" y="112.4" text-anchor="middle" fill="#191919" font-size="12">2.52</text>
+<path d="M313.0,280.0 v-155.8 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v155.8 z" fill="#257de0"/>
+<text x="325.0" y="114.2" text-anchor="middle" fill="#191919" font-size="12">2.50</text>
+<path d="M345.0,280.0 v-157.6 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v157.6 z" fill="#f47230"/>
+<text x="357.0" y="112.4" text-anchor="middle" fill="#191919" font-size="12">2.52</text>
 <text x="341.0" y="300.0" text-anchor="middle" fill="#191919" font-size="13">0 blocks</text>
-<path d="M463.3,280.0 v-135.3 a4,4 0 0 1 4,-4 h48.0 a4,4 0 0 1 4,4 v135.3 z" fill="#257de0"/>
-<text x="491.3" y="134.7" text-anchor="middle" fill="#191919" font-size="12">2.18</text>
-<path d="M521.3,280.0 v-134.7 a4,4 0 0 1 4,-4 h48.0 a4,4 0 0 1 4,4 v134.7 z" fill="#f47230"/>
-<text x="549.3" y="135.3" text-anchor="middle" fill="#191919" font-size="12">2.17</text>
+<path d="M492.3,280.0 v-135.3 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v135.3 z" fill="#257de0"/>
+<text x="504.3" y="134.7" text-anchor="middle" fill="#191919" font-size="12">2.18</text>
+<path d="M524.3,280.0 v-134.7 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v134.7 z" fill="#f47230"/>
+<text x="536.3" y="135.3" text-anchor="middle" fill="#191919" font-size="12">2.17</text>
 <text x="520.3" y="300.0" text-anchor="middle" fill="#191919" font-size="13">4 blocks</text>
 <line x1="72.0" y1="280.0" x2="610.0" y2="280.0" stroke="#c2c2c2"/>
 <rect x="460.0" y="36.0" width="10" height="10" rx="2" fill="#257de0"/>

@@ -3,8 +3,9 @@
 //!   cargo run -p pllm-plot -- [repo root] [--transparent] [--out <dir>]
 //!
 //! Reads `book/src/data/` under the repo root (default `.`) and writes the
-//! SVGs to `book/src/img/`, or to `--out`. `--transparent` leaves out the
-//! white card behind each figure.
+//! SVGs to `book/src/img/`, or to `--out`: every figure twice, `<name>.svg`
+//! for light pages and `<name>-dark.svg` for dark ones. `--transparent`
+//! leaves out the card behind each figure.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,7 +17,7 @@ const USAGE: &str = "usage: pllm-plot [repo root] [--transparent] [--out <dir>]"
 fn main() -> ExitCode {
     let mut root = PathBuf::from(".");
     let mut out = None;
-    let mut background = Background::White;
+    let mut background = Background::Card;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;

@@ -16,7 +16,7 @@ use std::path::Path;
 use csv::Table;
 use figures::{Bin, DepthCurve, LanguagePair};
 use scale::mean;
-pub use svg::Background;
+pub use svg::{Background, Style, Theme};
 
 /// Every training run in the experiments is this long. A log that ends
 /// earlier belongs to a run that has not finished and is left out.
@@ -24,25 +24,47 @@ pub const STEPS: f64 = 1500.0;
 
 /// One finished figure: its file name in `book/src/img/` and its SVG.
 pub struct Figure {
-    pub file: &'static str,
+    pub file: String,
     pub svg: String,
 }
 
-/// Draws every figure whose input files exist in `data`. A figure with a
-/// missing input is skipped, not drawn empty; a malformed input is an error.
-pub fn draw_all(data: &Path, bg: Background) -> Result<Vec<Figure>, String> {
+/// The file a figure is written to: `m6-width.svg` for the light theme,
+/// `m6-width-dark.svg` for the dark one. The book shows whichever matches
+/// its current theme (`book/theme/figures.css`).
+pub fn file_name(base: &str, theme: Theme) -> String {
+    match theme {
+        Theme::Light => format!("{base}.svg"),
+        Theme::Dark => format!("{base}-dark.svg"),
+    }
+}
+
+/// Draws every figure whose input files exist in `data`, once per theme.
+/// A figure with a missing input is skipped, not drawn empty; a malformed
+/// input is an error.
+pub fn draw_all(data: &Path, background: Background) -> Result<Vec<Figure>, String> {
     let mut out = Vec::new();
-    let mut add = |file: &'static str, svg: Option<String>| {
+    for theme in [Theme::Light, Theme::Dark] {
+        out.extend(draw_theme(data, Style { theme, background })?);
+    }
+    Ok(out)
+}
+
+fn draw_theme(data: &Path, bg: Style) -> Result<Vec<Figure>, String> {
+    let mut out = Vec::new();
+    let mut add = |base: &str, svg: Option<String>| {
         if let Some(svg) = svg {
-            out.push(Figure { file, svg });
+            out.push(Figure {
+                file: file_name(base, bg.theme),
+                svg,
+            });
         }
     };
-    add("m6-temperature.svg", temperature(data, bg)?);
-    add("m6-repetition.svg", repetition(data, bg)?);
-    add("m6-nucleus.svg", nucleus(data, bg)?);
-    add("m6-width.svg", width(data, bg)?);
-    add("m6-depth.svg", depth(data, bg)?);
-    add("m6-corpus.svg", corpus(data, bg)?);
+    add("m6-temperature", temperature(data, bg)?);
+    add("m6-repetition", repetition(data, bg)?);
+    add("m6-nucleus", nucleus(data, bg)?);
+    add("m6-width", width(data, bg)?);
+    add("m6-depth", depth(data, bg)?);
+    add("m6-corpus", corpus(data, bg)?);
     Ok(out)
 }
 
@@ -98,7 +120,7 @@ pub fn mean_curve(runs: &[Vec<(f64, f64)>]) -> Result<Vec<(f64, f64)>, String> {
     Ok(out)
 }
 
-fn temperature(data: &Path, bg: Background) -> Result<Option<String>, String> {
+fn temperature(data: &Path, bg: Style) -> Result<Option<String>, String> {
     let Some(t) = read(&data.join("temperature.csv"))? else {
         return Ok(None);
     };
@@ -109,7 +131,7 @@ fn temperature(data: &Path, bg: Background) -> Result<Option<String>, String> {
     Ok(Some(figures::temperature(&points, bg)))
 }
 
-fn repetition(data: &Path, bg: Background) -> Result<Option<String>, String> {
+fn repetition(data: &Path, bg: Style) -> Result<Option<String>, String> {
     let Some(t) = read(&data.join("repetition.csv"))? else {
         return Ok(None);
     };
@@ -128,7 +150,7 @@ fn repetition(data: &Path, bg: Background) -> Result<Option<String>, String> {
     Ok(Some(figures::repetition(real, &rows, bg)))
 }
 
-fn nucleus(data: &Path, bg: Background) -> Result<Option<String>, String> {
+fn nucleus(data: &Path, bg: Style) -> Result<Option<String>, String> {
     let Some(t) = read(&data.join("nucleus.csv"))? else {
         return Ok(None);
     };
@@ -143,7 +165,7 @@ fn nucleus(data: &Path, bg: Background) -> Result<Option<String>, String> {
     Ok(Some(figures::nucleus(&bins, bg)))
 }
 
-fn width(data: &Path, bg: Background) -> Result<Option<String>, String> {
+fn width(data: &Path, bg: Style) -> Result<Option<String>, String> {
     let mut runs = Vec::new();
     let mut means = Vec::new();
     for c in [32, 64, 128, 256, 512] {
@@ -173,7 +195,7 @@ fn width(data: &Path, bg: Background) -> Result<Option<String>, String> {
     Ok(Some(figures::width(&runs, &means, bg)))
 }
 
-fn depth(data: &Path, bg: Background) -> Result<Option<String>, String> {
+fn depth(data: &Path, bg: Style) -> Result<Option<String>, String> {
     let mut curves = Vec::new();
     for layers in [0, 1, 2, 4] {
         let mut full = Vec::new();
@@ -197,7 +219,7 @@ fn depth(data: &Path, bg: Background) -> Result<Option<String>, String> {
     Ok(Some(figures::depth(&curves, bg)))
 }
 
-fn corpus(data: &Path, bg: Background) -> Result<Option<String>, String> {
+fn corpus(data: &Path, bg: Style) -> Result<Option<String>, String> {
     let Some(t) = read(&data.join("corpus.csv"))? else {
         return Ok(None);
     };
@@ -253,6 +275,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dark_figures_sit_next_to_the_light_ones() {
+        assert_eq!(file_name("m6-width", Theme::Light), "m6-width.svg");
+        assert_eq!(file_name("m6-width", Theme::Dark), "m6-width-dark.svg");
+    }
+
+    #[test]
     fn only_a_finished_run_has_a_final_value() {
         assert_eq!(final_val(&[(0.0, 7.0), (1500.0, 4.5)]), Some(4.5));
         assert_eq!(final_val(&[(0.0, 7.0), (750.0, 4.6)]), None);
@@ -279,7 +307,7 @@ mod tests {
     #[test]
     fn missing_inputs_skip_figures_instead_of_failing() {
         let empty = std::env::temp_dir().join("pllm-plot-no-such-dir");
-        let figures = draw_all(&empty, Background::White).unwrap();
+        let figures = draw_all(&empty, Background::Card).unwrap();
         assert!(figures.is_empty());
     }
 }
