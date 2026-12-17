@@ -88,7 +88,7 @@ true value lies slightly below it, and the measured 7.096 does.
 
 The two starting values agree because of how the blocks are initialised.
 Each residual branch is scaled by a learned scalar that starts at zero
-(Bachlechner et al. 2020):
+([Bachlechner et al. 2020][bachlechner2020]):
 
 $$x \leftarrow x + \alpha_{\text{attn}}\,\MHA(\LN(x)), \qquad x \leftarrow x + \alpha_{\text{mlp}}\,\MLP(\LN(x))$$
 
@@ -193,7 +193,7 @@ still stopped, so it measured a frozen model.
 
 **That width limits the output.** A model whose last layer reads a
 $C$-dimensional vector can only produce log-probability matrices of rank
-about $C + 1$ (Yang et al. 2018). At $C = 256$ against $V = 1156$ that is a
+about $C + 1$ ([Yang et al. 2018][yang2018]). At $C = 256$ against $V = 1156$ that is a
 real restriction in principle. Here it is not visible: the zero-block model
 at $C = 256$ matches a full $V \times V$ bigram. The width sweep in
 [Experiments, E3](experiments.md#e3-does-width-limit-the-output) later
@@ -206,3 +206,5 @@ busy. The matrix products are parallel and fast; most of the time goes to
 element-wise passes (normalisation, softmax, copies) that run on a single
 thread. That is a diagnosis, not a fix, and it says nothing about a GPU,
 where those passes would run in parallel too.
+
+{{#include links.md}}

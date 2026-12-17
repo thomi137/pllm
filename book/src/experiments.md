@@ -141,7 +141,7 @@ nuclei; the conclusion about the *spread* is the one expected to carry over.
 ## E3. Does width limit the output?
 
 **Question.** A model whose last layer reads a $C$-dimensional vector can
-only produce log-probability tables of rank about $C + 1$ (Yang et al. 2018,
+only produce log-probability tables of rank about $C + 1$ ([Yang et al. 2018][yang2018],
 the *softmax bottleneck*). [Measuring](measuring.md) left open whether that
 limit binds here. With zero blocks the model is a bigram that has to pass
 through a $C$-wide vector, so the limit, if any, shows most plainly there.
@@ -297,3 +297,5 @@ The evaluation every 250 steps is coarse, so "between 500 and 750" is as
 precise as the stall can be located. A third run of each configuration
 would settle whether the two-block pair's 0.10 is typical or one unlucky
 pair.
+
+{{#include links.md}}
