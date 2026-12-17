@@ -37,14 +37,17 @@ Single user (the author, learning). No backwards-compatibility obligations, no e
 
 ## Architecture
 
-A Cargo workspace of four crates, in dependency order. The dependency lists are the allowlist:
+A Cargo workspace of five crates, in dependency order. The dependency lists are the allowlist:
 
 ```
 crates/tokenizer   no dependencies at all — pure std
 crates/autograd    ndarray only — standalone learning artifact, a dead end by design
 crates/model       candle-core, candle-nn — transformer + training loop
 crates/cli         clap, indicatif — thin orchestration over the above
+crates/plot        no dependencies at all — pure std; the book's SVG figures from book/src/data/
 ```
+
+All code is Rust, tooling included: no Node or Python scripts in the repo.
 
 Two rules that shape where code goes:
 
@@ -66,6 +69,8 @@ cargo build
 cargo test                      # workspace-wide
 cargo test -p pllm-tokenizer    # one crate (package names are pllm-*, not the directory name)
 cargo test -p pllm-autograd
+cargo test -p pllm-plot
+cargo run -p pllm-plot -- .     # redraw the book's figures; --transparent for no background
 cargo test <substring>          # one test by name
 cargo clippy
 cargo fmt

@@ -1,0 +1,11 @@
+[package]
+name = "pllm-plot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Draws the book's experiment figures as SVG. No dependencies: the CSV
+# reader, the scales and the SVG are written out by hand, like the tokenizer.
+[dependencies]

@@ -6,10 +6,11 @@ Every number can be produced again: each section carries the exact commands,
 the raw results are in `book/src/data/`, and
 
 ```sh
-node book/tools/plot.mjs .
+cargo run -p pllm-plot -- .
 ```
 
-redraws every figure on this page from those CSVs (Node only, no packages).
+redraws every figure on this page from those CSVs. The `plot` crate uses
+only the standard library; `--transparent` drops the white background.
 
 **Conventions for all sections.**
 

@@ -366,3 +366,30 @@ does a resumed run from an unstopped one. At the default dropout 0,
 resume is exact, also across processes and across thread counts (checked
 with `RAYON_NUM_THREADS=1` against 16 threads: byte-identical weights).
 
+## D12 — The figures are drawn by a Rust crate, set in Computer Modern
+
+**Decided:** 2026-12-17.
+
+**Decision.** The book's experiment figures come from `crates/plot`, pure
+std: `cargo run -p pllm-plot -- .` reads `book/src/data/` and writes
+`book/src/img/m6-*.svg`. Text is set in the KaTeX fonts (Computer Modern,
+the LaTeX face, and the one the book's formulas use); the two font files are
+embedded in every SVG as base64. `--transparent` drops the white card.
+
+**Alternatives.** A Node script (what M6 first used); a plotting crate such
+as `plotters`; referencing a system font instead of embedding one.
+
+**Why.**
+
+- The project is Rust only. A script in another language is one more
+  toolchain to have installed, and it did not travel between machines.
+- The plotting is small: a CSV reader, a linear scale, about a dozen SVG
+  elements. Written out, it is readable and testable like the tokenizer;
+  a crate would hide it and add dependencies.
+- Figures sit in `<img>` tags, which cannot use the page's fonts. Only
+  embedding guarantees the face. Cost: about 57 kB per figure. The KaTeX
+  fonts are under the MIT licence (`crates/plot/fonts/LICENSE`).
+
+**Limit.** The ink colours are for light pages; `--transparent` on a dark
+theme would put dark text on a dark ground. A dark variant needs its own
+colour set and is not built.

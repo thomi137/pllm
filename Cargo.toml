@@ -5,6 +5,7 @@ members = [
     "crates/autograd",
     "crates/model",
     "crates/cli",
+    "crates/plot",
 ]
 
 [workspace.package]

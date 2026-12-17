@@ -19,7 +19,7 @@ dependency. 26 training runs, all to 1500 steps. Write-up:
 | `model::train::RunLog` | `--log run.csv`: one row `step,train,val,secs_per_step` per evaluation; `None` writes nothing, so the CLI needs no `if` | one row per evaluation, four columns |
 | `examples/sampler_experiments.rs` | E1, E2 on one checkpoint | — |
 | `examples/corpus_compare.rs` | E4: bytes/token, tokens/word, val loss, bits per byte | — |
-| `book/tools/plot.mjs` | redraws every M6 figure from `book/src/data/` (Node, no packages) | rendered and inspected |
+| `crates/plot` (D12) | redraws every M6 figure from `book/src/data/`, pure std, Computer Modern embedded; first written as a Node script, replaced on 2026-12-17 | CSV reading, scales, base64, labels, curve means |
 
 ## Results
 
@@ -46,17 +46,17 @@ The learning rate is constant, so it is not the schedule. Reading it as
   the width stops mattering at zero blocks.
 - **`measuring.md` "What was not shown"** now points to E3 for the
   zero-block case. The four-block case stays open.
-- **intent.md §9**: the English comparison that the corpus decision deferred
+- **intent.md, Open questions**: the English comparison that the corpus decision deferred
   to M6 is recorded as run.
 - **The figures are reproducible from the repo.** The CSVs are copied into
-  `book/src/data/` (out/ is gitignored), and `book/tools/plot.mjs` reads only
-  from there. That adds Node as a tool for the book, not for the crates.
+  `book/src/data/` (out/ is gitignored), and `cargo run -p pllm-plot -- .`
+  reads only from there.
 
 ## Not done, and why
 
 - **Width sweep at four blocks.** Would answer whether 256 is enough for the
   model that actually matters; ten more runs of the slowest kind.
-- **Sinusoidal positions** (intent.md §9 names it as a candidate M6
+- **Sinusoidal positions** (intent.md, Open questions, names it as a candidate M6
   experiment). Not run; it needs a model change, and learned positions are
   settled (design.md D2).
 - **A third run per configuration.** Would show whether the two-block noise
