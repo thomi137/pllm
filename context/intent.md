@@ -74,14 +74,19 @@ dependency of M3 onwards.
 
 ## 6. Architecture intent
 
-A Cargo workspace of four crates, in dependency order:
+A Cargo workspace of five crates, in dependency order:
 
 ```
 crates/tokenizer   no dependencies at all — pure std
 crates/autograd    ndarray only — standalone learning artifact, dead end by design
 crates/model       candle-core, candle-nn — transformer + training loop
 crates/cli         clap, indicatif — thin orchestration over the above
+crates/plot        no dependencies at all — pure std; draws the book's figures
 ```
+
+Everything is Rust, including the tooling around the book: `plot` reads
+the experiment CSVs and writes the SVG figures. It depends on no other
+crate and nothing depends on it.
 
 The rule that matters: **`cli` contains no logic worth testing.** If a decision
 is being made in `cli`, it belongs in `model` or `tokenizer`.

@@ -935,6 +935,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pllm-plot"
+version = "0.1.0"
+
+[[package]]
 name = "pllm-tokenizer"
 version = "0.1.0"
 

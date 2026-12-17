@@ -278,7 +278,7 @@ and answer open questions with measurements instead of taste.
 - [x] Each experiment is a section of the book's *Experiments* page, an
       unnumbered chapter next to *References*: question, setup, number,
       figure, conclusion, caveat. The raw CSVs sit next to the figures in
-      `book/src/data/`; `node book/tools/plot.mjs .` redraws every figure.
+      `book/src/data/`; `cargo run -p pllm-plot -- .` redraws every figure.
       design.md only records decisions a result changes
 
 ### Experiments
@@ -293,7 +293,7 @@ and answer open questions with measurements instead of taste.
 
 E3 settles M4's "suspected, not shown"
 ([history/m4-transformer.md](history/m4-transformer.md)). E4 answers the
-English comparison left open in intent.md §9.
+English comparison left open in intent.md, Open questions.
 
 ### What you will observe
 
