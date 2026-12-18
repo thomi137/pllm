@@ -2,7 +2,7 @@
   Causal self-attention, one row per query position, one column per key
   position: a 5x5 grid, masked to its lower triangle (a position attends
   only to itself and the past), with opacity decaying by distance from the
-  diagonal -- a crude stand-in for how attention weight falls off. #e8a358
+  diagonal, a crude stand-in for how attention weight falls off. #e8a358
   sits between the "rust" and "ayu" themes' own accent colors (book.toml),
   so it reads as native in both the light and dark theme this book ships.
 -->
