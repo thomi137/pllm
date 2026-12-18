@@ -320,9 +320,9 @@ them. Dropping them changes nothing measurable.
 Both parts are added rather than substituted, each preceded by its own
 normalization:
 
-$$\tilde x = x + \MHA(\LN(x))$$
+$$\widetilde{x} = x + \MHA(\LN(x))$$
 
-$$x' = \tilde x + \MLP(\LN(\tilde x))$$
+$$x' = \widetilde{x} + \MLP(\LN(\widetilde{x}))$$
 
 The addition is onto the **un-normalized** $x$: normalization acts on the
 branch, not on the through-line.
@@ -335,7 +335,7 @@ correction. That is the sense in which the stream is "residual".
 One refinement takes the idea to its limit. Scale each branch by a learned
 scalar that starts at exactly zero ([Bachlechner et al. 2020][bachlechner2020], "ReZero"):
 
-$$\tilde x = x + \alpha_{\text{attn}}\,\MHA(\LN(x)), \qquad x' = \tilde x + \alpha_{\text{mlp}}\,\MLP(\LN(\tilde x))$$
+$$\widetilde{x} = x + \alpha_{\text{attn}}\,\MHA(\LN(x)), \qquad x' = \widetilde{x} + \alpha_{\text{mlp}}\,\MLP(\LN(\widetilde{x}))$$
 
 At $\alpha = 0$ every block is the identity, so the untrained model is the
 model with no blocks at all: embedding, position, $\LN_f$, $W_{\text{out}}$.
