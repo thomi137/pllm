@@ -1,5 +1,6 @@
 [book]
 title = "How a small language model works"
+description = "A byte-level BPE tokenizer, a scalar autograd engine, a bigram model and a decoder-only transformer, built from scratch in Rust."
 authors = ["Thomi"]
 language = "en"
 src = "src"

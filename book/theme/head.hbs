@@ -2,6 +2,29 @@
 <link rel="preconnect" href="https://gstatic.com" crossorigin>
 <link href="https://googleapis.com" rel="stylesheet">
 
+<!--
+  Social preview card (og:*, twitter:*) for link unfurls on Slack, X,
+  LinkedIn, WhatsApp etc. -- they all read the Open Graph tags; X/Twitter
+  additionally wants its own twitter:* names, but the values are the same.
+  og:url is deliberately omitted: mdbook gives every chapter the same
+  {{title}}/{{description}} context but no per-page canonical-URL
+  variable outside the 404 page, and a wrong og:url (e.g. the site root
+  on every chapter) risks platforms canonicalizing every page's preview
+  onto one cached entry. Omitting it is correct; a wrong one is not.
+-->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="pllm">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:image" content="https://thomi137.github.io/pllm/img/social-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="pllm: how a small language model works">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{title}}">
+<meta name="twitter:description" content="{{description}}">
+<meta name="twitter:image" content="https://thomi137.github.io/pllm/img/social-card.png">
+
 <style>
   .content main {
       font-family: 'Literata', 'Liberation Serif', Georgia, serif;
