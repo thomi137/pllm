@@ -1,0 +1,25 @@
+<!--
+  Causal self-attention, one row per query position, one column per key
+  position: a 5x5 grid, masked to its lower triangle (a position attends
+  only to itself and the past), with opacity decaying by distance from the
+  diagonal -- a crude stand-in for how attention weight falls off. #e8a358
+  sits between the "rust" and "ayu" themes' own accent colors (book.toml),
+  so it reads as native in both the light and dark theme this book ships.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+  <rect x="0.10" y="0.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="1.0"/>
+  <rect x="0.10" y="2.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.78"/>
+  <rect x="2.10" y="2.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="1.0"/>
+  <rect x="0.10" y="4.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.58"/>
+  <rect x="2.10" y="4.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.78"/>
+  <rect x="4.10" y="4.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="1.0"/>
+  <rect x="0.10" y="6.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.4"/>
+  <rect x="2.10" y="6.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.58"/>
+  <rect x="4.10" y="6.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.78"/>
+  <rect x="6.10" y="6.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="1.0"/>
+  <rect x="0.10" y="8.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.24"/>
+  <rect x="2.10" y="8.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.4"/>
+  <rect x="4.10" y="8.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.58"/>
+  <rect x="6.10" y="8.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="0.78"/>
+  <rect x="8.10" y="8.10" width="1.8" height="1.8" rx="0.3" fill="#e8a358" fill-opacity="1.0"/>
+</svg>
