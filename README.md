@@ -12,6 +12,51 @@ Roughly, it is inspired by a youtube video by
 
 Along these lines, I structured the repo but using [Rust](https://rust-lang.org/) and because this is a learning Repo, I also tried out the [AI-Native SDLC Playbook](https://claude.com/blog/the-ai-native-sdlc-playbook) by Anthropic to avoid simple vibe-coding and dive into AI-supported development.
 
+## Build
+You need a stable [Rust toolchain](https://rustup.rs), 1.85 or newer. Everything runs on the CPU.
+
+```sh
+git clone https://github.com/thomi137/pllm.git
+cd pllm
+cargo build --release
+cargo test
+```
+
+Use `--release` for anything that trains; debug builds are much slower. The binary ends up in `target/release/pllm`.
+
+## Run
+Download a corpus first (see [Corpora](#corpora)) and put the sentences file in `data/`. The file has one sentence per line, after an id and a tab.
+
+Arguments for `pllm` go after a `--`, which comes **before** the subcommand. Everything left of it belongs to cargo.
+
+```sh
+# 1. Learn the BPE merge table
+cargo run --release --bin pllm -- tokenize data/deu_news_2025_100K-sentences.txt --merges 900 --out out/bpe-de.txt
+
+# 2. Train the transformer; writes out/ckpt/last and out/ckpt/best
+cargo run --release --bin pllm -- train data/deu_news_2025_100K-sentences.txt --merges-file out/bpe-de.txt --out out/ckpt
+
+# 3. Continue a prompt
+cargo run --release --bin pllm -- generate --checkpoint out/ckpt/best --prompt "Der" --tokens 200
+
+# Optional: resume a run and extend it to 3000 steps
+cargo run --release --bin pllm -- train data/deu_news_2025_100K-sentences.txt --resume out/ckpt/last --out out/ckpt --steps 3000
+```
+
+All flags and their defaults:
+
+```sh
+cargo run --release --bin pllm -- --help
+cargo run --release --bin pllm -- train --help
+```
+
+Other things to run:
+
+```sh
+cargo run --release -p pllm-autograd --example xor   # the XOR network from the autograd crate
+cargo run -p pllm-plot -- .                          # redraw the book's figures
+```
+
 ## Crates
 ### Tokenizer
 The tokenizer is basically a BPE Algorithm which chunks bytes for better performance and a small state engine instead of using full blown regex. It was designed to stay dependency-free and as performant as possible. Feel free to submit PRs with suggestions for optimizations.
