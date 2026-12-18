@@ -225,4 +225,20 @@ dimension. A deliberately tiny XOR test is the cheapest way to confirm that
 gradients really do flow through a nonlinearity before debugging a model
 that takes an hour to train.
 
+## What the autograd crate does
+
+The autograd crate in this repository is kept for instructional purposes and solves a simple problem:
+
+Given $`x`$ and $`y`$, predict $`x \oplus y`$. We chan easily check the correctnes of the neural network because we know the truth table for XOR:
+
+ |$`x`$|$`y`$|$`x \oplus y`$|
+ |:---:|:---:|:---:|
+ |$`1`$|$`0`$|$`1`$|
+ |$`0`$|$`1`$|$`1`$|
+ |$`0`$|$`0`$|$`0`$|
+ |$`1`$|$`1`$|$`0`$|
+
+We chose this problem because it is the simplest one which is not linearly separatable (i.e. there is no mapping $`f(x, y) = w_1x + w_2y + b`$ which reproduces the truth table above). So we can use this 
+to predict the results using a multilayered neural network (a multilayered perceptron, or MLP for short) to illustrate backpropagation [Rumelhart, Hinton & Williams (1986)][rumelhart1986] and training of a neural network.
+
 {{#include links.md}}

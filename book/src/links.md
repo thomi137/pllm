@@ -6,6 +6,7 @@
   The bibliography (references.md) uses the same labels.
 -->
 
+[rumelhart1986]: https://nature.com/articles/323533a0)
 [gage1994]: https://web.archive.org/web/20241215200239/https://www.drdobbs.com/article/print?articleId=184402829
 [vaswani2017]: https://arxiv.org/abs/1706.03762
 [bahdanau2014]: https://arxiv.org/abs/1409.0473
