@@ -285,21 +285,26 @@ minimum.
 saves, `last/` and `best/` alike:
 
 ```text
-train_state.txt        "pllm train-state v1", then key value lines
+train_state.txt        "pllm train-state v2", then key value lines
 optimizer.safetensors  m.<name> and v.<name> for every parameter
 ```
 
-`train_state.txt` holds the next step, AdamW's update count `adam_t`, the
+`train_state.txt` holds the steps done, AdamW's update count `adam_t`, the
 batch generator's 64-bit state, the best val loss so far, every training
-setting, AdamW's β1, β2, ε and λ, and the corpus's token count and FNV-1a
-hash. It uses the same strict `key value` reader as `config.txt`.
+setting, AdamW's β1, β2, ε and λ, and the corpus's train and val token
+counts and FNV-1a hash. It uses the same strict `key value` reader as `config.txt`.
 `config.txt` itself is unchanged and stays v1. The model is still three
 files, and `generate` reads nothing else.
 
-Why the corpus hash rather than the token count alone: two corpora can
-have the same length, and the split is positional. A different corpus
-means a different val set, so the losses before and after a resume would
-silently stop being comparable. The merge table already covers the
+v1 held the *next* step and one token count for train and val together. v2
+(D13, D14) is refused by old code and v1 by new code, so a run started
+before 2026-12-19 cannot be resumed. `generate` still loads its model.
+
+Why the corpus hash rather than the token counts alone: two corpora can
+have the same length. Other text means losses before and after a resume
+that silently stop being comparable. Why both counts rather than their sum:
+the hash runs over train then val without a mark between them, so it cannot
+see where the cut is. The merge table already covers the
 tokenizer; the hash covers the text.
 
 ---
@@ -418,3 +423,50 @@ the validator in dark mode: blue #338ced and orange #e76624 on #191919 pass
 all checks, and ramp #1b64be..#b6d5f8 passes as ordinal. Every figure on
 the Experiments page has alt text that carries its values, and E1 and E2,
 which had none, now have tables.
+
+---
+
+## D13 — Validation text can be a separate file
+
+**Decided:** 2026-12-19.
+
+**Decision.** `pllm train --val-file <text>` trains on the whole corpus and
+validates on that file. Without the flag nothing changes: the corpus's last
+10% is held out, as in every run since M3.
+
+**Why.** The positional cut is right for the Leipzig news file, whose lines
+are unrelated sentences. On a corpus of novels, the last 10% is the end of
+books whose beginning was trained on, so the val loss partly measures
+memory. Holding out whole books measures prose the model has not seen. The
+merge table must be learned without them too.
+
+**One file, not a list or a directory.** `cat` joins the books, and `clean`
+and `encode` stay the single path from text to tokens (`encode_file`).
+Windows that cross a seam between two books are left in: at T = 64 and 18
+seams they are at most 0.03% of the training windows.
+
+**What is not checked.** That the two files are disjoint, and that the merge
+table never saw the val text. Both are up to whoever prepares the files.
+
+**Bits per byte.** `train` prints the val loss in bits per byte as well.
+Nats per token cannot be compared across corpora or merge tables.
+
+---
+
+## D14 — Step k means "after k updates"
+
+**Decided:** 2026-12-19.
+
+**Decision.** A fresh run evaluates the untrained model as step 0, then does
+exactly `steps` updates. `TrainState::step` counts updates done and always
+equals AdamW's `t`.
+
+**Why.** From M3 on the loop ran `0..=steps` and evaluated after updating.
+A run of 1500 steps did 1501 updates, and "step 0" was the loss after one
+of them, although ln V is the value for a model that has had none.
+
+**Cost.** Logs from M3 to M7 are labelled one lower than their update count.
+They are left as they are; the difference is far below the evaluation noise.
+`train-state` went to v2 so that an old run is refused rather than resumed
+off by one. The examples `train_bigram` and `overfit_batch` have loops of
+their own and keep the old counting.

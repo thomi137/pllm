@@ -7,6 +7,7 @@
 //!
 //!   pllm tokenize data/corpus.txt --merges 900 --out out/bpe-de.txt
 //!   pllm train data/corpus.txt --merges-file out/bpe-de.txt --out ckpt
+//!   pllm train data/train.txt --val-file data/val.txt --out ckpt
 //!   pllm train data/corpus.txt --resume ckpt/last --steps 3000
 //!   pllm generate --checkpoint ckpt/best --prompt "Der"
 
@@ -19,7 +20,7 @@ use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use pllm_model::{
     Arch, Checkpointer, Device, Run, RunLog, Sampling, TrainSettings, checkpoint, generate_text,
-    train,
+    metrics::bits_per_byte, train,
 };
 use pllm_tokenizer::{Bpe, clean};
 
@@ -34,7 +35,8 @@ struct Cli {
 enum Command {
     /// Train a BPE merge table on a corpus, write it, print stats.
     Tokenize {
-        /// Leipzig corpus file: one sentence per line, after an id and a tab.
+        /// Text file. Leipzig sentence ids (a number and a tab at the start
+        /// of a line) are removed.
         corpus: PathBuf,
         /// Merges to learn. Vocab = 256 + merges.
         #[arg(long, default_value_t = 900)]
@@ -50,9 +52,13 @@ enum Command {
     /// with --resume. There is no Ctrl-C handler: an interrupt loses at
     /// most the steps since the last evaluation.
     Train {
-        /// Leipzig corpus file. With --resume, it must be the corpus the
+        /// Text file to train on. With --resume, it must be the corpus the
         /// run was trained on (checked by hash).
         corpus: PathBuf,
+        /// Validate on this file and train on the whole corpus. Without it,
+        /// the corpus's last 10% is held out. Needed again with --resume.
+        #[arg(long)]
+        val_file: Option<PathBuf>,
         /// Continue the run saved in this checkpoint directory (e.g.
         /// ckpt/last). Architecture, merge table and settings come from
         /// it; only --steps may change, to extend the run.
@@ -70,8 +76,8 @@ enum Command {
         /// Also write every evaluation to this CSV file (step,train,val,secs_per_step).
         #[arg(long)]
         log: Option<PathBuf>,
-        /// Last step of the run [default: 1500; with --resume, the
-        /// checkpoint's].
+        /// Updates in the whole run, not in addition to a resumed one
+        /// [default: 1500; with --resume, the checkpoint's].
         #[arg(long)]
         steps: Option<usize>,
         #[arg(long, default_value_t = TrainSettings::default().lr)]
@@ -134,6 +140,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => tokenize(&corpus, merges, &out),
         Command::Train {
             corpus,
+            val_file,
             resume,
             merges_file,
             out,
@@ -151,8 +158,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             dropout,
         } => {
             let device = Device::Cpu;
+            let val_file = val_file.as_deref();
             let run = match resume {
-                Some(ckpt_dir) => Run::resume(&corpus, &ckpt_dir, steps, &device)?,
+                Some(ckpt_dir) => Run::resume(&corpus, val_file, &ckpt_dir, steps, &device)?,
                 None => {
                     let settings = TrainSettings {
                         steps: steps.unwrap_or(TrainSettings::default().steps),
@@ -170,7 +178,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         n_layer,
                         dropout,
                     };
-                    Run::start(&corpus, &merges_file, &arch, settings, &device)?
+                    Run::start(&corpus, val_file, &merges_file, &arch, settings, &device)?
                 }
             };
             run_training(run, &out, log.as_deref(), &device)
@@ -240,12 +248,13 @@ fn run_training(
         run.data.train.len(),
         run.data.val.len()
     );
-    println!("steps {}..={}", run.state.next_step, run.settings.steps);
+    println!("steps {}..={}", run.state.step + 1, run.settings.steps);
 
-    let bar = ProgressBar::new(run.settings.steps as u64 + 1).with_style(
-        ProgressStyle::with_template("{bar:40} {pos}/{len} {msg} eta {eta}")?,
-    );
-    bar.set_position(run.state.next_step as u64);
+    let (val_tokens, val_bytes) = (run.data.val.len(), run.val_bytes());
+    let bar = ProgressBar::new(run.settings.steps as u64).with_style(ProgressStyle::with_template(
+        "{bar:40} {pos}/{len} {msg} eta {eta}",
+    )?);
+    bar.set_position(run.state.step as u64);
     let checkpointer = Checkpointer::new(out, &run.bpe, &run.settings, run.data.corpus_id());
     let mut run_log = RunLog::for_run(log, &run.state)?;
     train(
@@ -255,15 +264,18 @@ fn run_training(
         &mut run.state,
         device,
         |report, state| {
-            bar.set_position(report.step as u64 + 1);
+            bar.set_position(report.step as u64);
             bar.set_message(format!("{:.2} s/step", report.secs_per_step));
             if let Some(l) = report.losses {
                 // suspend, not bar.println: println is dropped when the bar is
                 // hidden (output piped to a log), and the losses must survive.
                 bar.suspend(|| {
                     println!(
-                        "step {:>5}  train {:.4}  val {:.4}",
-                        report.step, l.train, l.val
+                        "step {:>5}  train {:.4}  val {:.4}  ({:.3} bits/byte)",
+                        report.step,
+                        l.train,
+                        l.val,
+                        bits_per_byte(l.val, val_tokens, val_bytes)
                     )
                 });
             }

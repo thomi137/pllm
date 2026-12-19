@@ -44,11 +44,14 @@ impl Rng {
     }
 }
 
-/// Share of the corpus held out for validation: the last 10%, as in every
-/// run since M3, so val losses stay comparable across milestones.
+/// Share of the corpus held out for validation when there is no separate
+/// validation text: the last 10%, as in every run since M3, so val losses
+/// stay comparable across milestones.
 pub const VAL_FRACTION: f64 = 0.1;
 
-/// A tokenized corpus, split once into train and validation.
+/// A tokenized corpus in two parts, train and validation: either one text
+/// cut once ([`new`](Dataset::new)), or two texts that were separate from
+/// the start ([`with_val`](Dataset::with_val)).
 pub struct Dataset {
     pub train: Vec<u32>,
     pub val: Vec<u32>,
@@ -64,6 +67,20 @@ impl Dataset {
         Dataset {
             train: tokens[..cut].to_vec(),
             val: tokens[cut..].to_vec(),
+            vocab_size,
+        }
+    }
+
+    /// Validation text that was never part of the training text.
+    ///
+    /// For a corpus of whole books the positional cut is the wrong one: its
+    /// tail is the end of whichever book comes last, whose beginning the
+    /// model has trained on. Held-out books measure how well the model
+    /// reads prose it has never seen (design.md D13).
+    pub fn with_val(train: Vec<u32>, val: Vec<u32>, vocab_size: usize) -> Self {
+        Dataset {
+            train,
+            val,
             vocab_size,
         }
     }
@@ -104,17 +121,21 @@ impl Dataset {
     }
 }
 
-/// Identifies the token stream a run was trained on: its length, for
-/// reading, and a hash, for checking.
+/// Identifies the tokens a run was trained and validated on: the length of
+/// each part, for reading, and a hash over both, for checking.
 ///
-/// A resumed run must see the same corpus. The split is positional, so a
-/// different corpus is also a different val set, and the losses before and
-/// after the resume would no longer be comparable, with nothing to show
-/// it. The merge table is already in the checkpoint; this closes the other
-/// half.
+/// A resumed run must see the same train and val tokens. With others, the
+/// losses before and after the resume would no longer be comparable, with
+/// nothing to show it. The merge table is already in the checkpoint; this
+/// closes the other half.
+///
+/// Both lengths are needed, not only their sum: the hash runs over train
+/// then val without a mark between them, so the same stream cut somewhere
+/// else has the same hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CorpusId {
-    pub tokens: usize,
+    pub train_tokens: usize,
+    pub val_tokens: usize,
     pub hash: u64,
 }
 
@@ -134,7 +155,8 @@ impl Dataset {
             }
         }
         CorpusId {
-            tokens: self.train.len() + self.val.len(),
+            train_tokens: self.train.len(),
+            val_tokens: self.val.len(),
             hash,
         }
     }
@@ -195,8 +217,14 @@ mod tests {
         let mut swapped: Vec<u32> = (0..100).collect();
         swapped.swap(10, 11);
         let b = Dataset::new(swapped, 100, 0.1);
-        assert_eq!(a.corpus_id().tokens, b.corpus_id().tokens);
+        assert_eq!(a.corpus_id().train_tokens, b.corpus_id().train_tokens);
         assert_ne!(a.corpus_id().hash, b.corpus_id().hash);
+
+        // Same stream, cut elsewhere: the hash cannot see it, the lengths
+        // do.
+        let c = Dataset::with_val((0..80).collect(), (80..100).collect(), 100);
+        assert_eq!(a.corpus_id().hash, c.corpus_id().hash);
+        assert_ne!(a.corpus_id(), c.corpus_id());
 
         // FNV-1a's published value for the empty input is its offset basis.
         let empty = Dataset {
@@ -250,6 +278,21 @@ mod tests {
         assert_eq!(data.train.len(), 90);
         assert_eq!(data.val.len(), 10);
         assert_eq!(data.val[0], 90); // the tail, not a random sample
+    }
+
+    #[test]
+    fn separate_val_tokens_never_reach_a_training_batch() {
+        // Train is all 1s, val all 2s: any mix-up shows in a single token.
+        let data = Dataset::with_val(vec![1; 50], vec![2; 50], 3);
+        let shape = BatchShape { batch: 8, block: 8 };
+        let mut rng = Rng::new(1);
+        for (split, only) in [(Split::Train, 1u32), (Split::Val, 2u32)] {
+            let (x, y) = data.batch(split, shape, &mut rng, &Device::Cpu).unwrap();
+            for t in [x, y] {
+                let ids: Vec<u32> = t.flatten_all().unwrap().to_vec1().unwrap();
+                assert!(ids.iter().all(|&id| id == only), "{split:?}: {ids:?}");
+            }
+        }
     }
 
     #[test]

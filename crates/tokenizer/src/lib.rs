@@ -135,6 +135,18 @@ impl Bpe {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
+    /// How many bytes of text `ids` cover.
+    ///
+    /// Counted from the tokens, not from `decode(ids).len()`: a token list
+    /// cut mid-character would gain bytes there, since the replacement
+    /// character is three bytes long. An id outside the vocabulary covers
+    /// none.
+    pub fn byte_len(&self, ids: &[u32]) -> usize {
+        ids.iter()
+            .map(|id| self.vocab.get(id).map_or(0, Vec::len))
+            .sum()
+    }
+
     /// One token, rendered for human eyes.
     ///
     /// Whitespace is made visible, because where the spaces ended up is the
@@ -435,6 +447,23 @@ mod tests {
         let bpe = Bpe::new();
         let text = "Grüezi, Zürich! 🇨🇭";
         assert_eq!(bpe.decode(&bpe.encode(text)), text);
+    }
+
+    #[test]
+    fn byte_len_counts_the_bytes_of_the_text() {
+        let text = "Grüezi, Zürich! ".repeat(20);
+        let mut bpe = Bpe::new();
+        bpe.train(&text, 10, false);
+        let ids = bpe.encode(&text);
+        assert!(
+            ids.len() < text.len(),
+            "the merges must have done something"
+        );
+        assert_eq!(bpe.byte_len(&ids), text.len());
+
+        // The first byte of "ü" alone: one byte, where decode() gives three.
+        assert_eq!(bpe.byte_len(&[0xC3]), 1);
+        assert_eq!(bpe.decode(&[0xC3]).len(), 3);
     }
 
     #[test]

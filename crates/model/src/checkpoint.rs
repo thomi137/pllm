@@ -45,7 +45,9 @@ use crate::transformer::{Config, Gpt};
 /// version, so an old checkpoint is rejected instead of misread.
 const HEADER: &str = "pllm checkpoint v1";
 /// First line of every `train_state.txt`, versioned the same way.
-const TRAIN_HEADER: &str = "pllm train-state v1";
+/// v2: `step` counts updates done (v1 counted one more than its label), and
+/// the corpus is recorded as separate train and val lengths.
+const TRAIN_HEADER: &str = "pllm train-state v2";
 
 const CONFIG_FILE: &str = "config.txt";
 const WEIGHTS_FILE: &str = "weights.safetensors";
@@ -160,8 +162,8 @@ pub fn config_from_text(text: &str) -> Result<(Config, Meta)> {
 pub struct RunRecord {
     pub settings: TrainSettings,
     pub adamw: AdamWParams,
-    /// The step the loop takes next.
-    pub next_step: usize,
+    /// Updates done so far.
+    pub step: usize,
     /// AdamW's update count; its bias correction depends on it.
     pub adam_t: usize,
     /// The training-batch generator, mid-sequence.
@@ -175,11 +177,12 @@ pub fn run_record_to_text(r: &RunRecord) -> String {
     let s = &r.settings;
     let a = &r.adamw;
     let mut t = format!("{TRAIN_HEADER}\n");
-    t.push_str(&format!("next_step {}\n", r.next_step));
+    t.push_str(&format!("step {}\n", r.step));
     t.push_str(&format!("adam_t {}\n", r.adam_t));
     t.push_str(&format!("rng_state {}\n", r.rng_state));
     t.push_str(&format!("best_val {}\n", r.best_val));
-    t.push_str(&format!("corpus_tokens {}\n", r.corpus.tokens));
+    t.push_str(&format!("train_tokens {}\n", r.corpus.train_tokens));
+    t.push_str(&format!("val_tokens {}\n", r.corpus.val_tokens));
     t.push_str(&format!("corpus_hash {:016x}\n", r.corpus.hash));
     t.push_str(&format!("steps {}\n", s.steps));
     t.push_str(&format!("lr {}\n", s.lr));
@@ -197,12 +200,13 @@ pub fn run_record_to_text(r: &RunRecord) -> String {
 
 /// Inverse of [`run_record_to_text`], as strict as [`config_from_text`].
 pub fn run_record_from_text(text: &str) -> Result<RunRecord> {
-    const KEYS: [&str; 17] = [
-        "next_step",
+    const KEYS: [&str; 18] = [
+        "step",
         "adam_t",
         "rng_state",
         "best_val",
-        "corpus_tokens",
+        "train_tokens",
+        "val_tokens",
         "corpus_hash",
         "steps",
         "lr",
@@ -217,34 +221,35 @@ pub fn run_record_from_text(text: &str) -> Result<RunRecord> {
         "weight_decay",
     ];
     let v = read_keys(text, TRAIN_HEADER, &KEYS)?;
-    let hash = u64::from_str_radix(v[5], 16).map_err(|_| {
-        candle_core::Error::Msg(format!("key \"corpus_hash\": bad value {:?}", v[5]))
+    let hash = u64::from_str_radix(v[6], 16).map_err(|_| {
+        candle_core::Error::Msg(format!("key \"corpus_hash\": bad value {:?}", v[6]))
     })?;
     Ok(RunRecord {
-        next_step: parse(KEYS[0], v[0])?,
+        step: parse(KEYS[0], v[0])?,
         adam_t: parse(KEYS[1], v[1])?,
         rng_state: parse(KEYS[2], v[2])?,
         best_val: parse(KEYS[3], v[3])?,
         corpus: CorpusId {
-            tokens: parse(KEYS[4], v[4])?,
+            train_tokens: parse(KEYS[4], v[4])?,
+            val_tokens: parse(KEYS[5], v[5])?,
             hash,
         },
         settings: TrainSettings {
-            steps: parse(KEYS[6], v[6])?,
-            lr: parse(KEYS[7], v[7])?,
-            warmup_steps: parse(KEYS[8], v[8])?,
-            eval_every: parse(KEYS[9], v[9])?,
-            eval_batches: parse(KEYS[10], v[10])?,
-            batch: parse(KEYS[11], v[11])?,
-            seed: parse(KEYS[12], v[12])?,
+            steps: parse(KEYS[7], v[7])?,
+            lr: parse(KEYS[8], v[8])?,
+            warmup_steps: parse(KEYS[9], v[9])?,
+            eval_every: parse(KEYS[10], v[10])?,
+            eval_batches: parse(KEYS[11], v[11])?,
+            batch: parse(KEYS[12], v[12])?,
+            seed: parse(KEYS[13], v[13])?,
         },
         adamw: AdamWParams {
             // Set from the schedule before every step, so not stored.
             lr: 0.0,
-            beta1: parse(KEYS[13], v[13])?,
-            beta2: parse(KEYS[14], v[14])?,
-            eps: parse(KEYS[15], v[15])?,
-            weight_decay: parse(KEYS[16], v[16])?,
+            beta1: parse(KEYS[14], v[14])?,
+            beta2: parse(KEYS[15], v[15])?,
+            eps: parse(KEYS[16], v[16])?,
+            weight_decay: parse(KEYS[17], v[17])?,
         },
     })
 }
@@ -270,7 +275,7 @@ pub fn save_run(
     let record = RunRecord {
         settings: *settings,
         adamw: state.opt.params,
-        next_step: state.next_step,
+        step: state.step,
         adam_t: state.opt.t(),
         rng_state: state.rng.state(),
         best_val,
@@ -348,7 +353,7 @@ pub fn load_run(dir: &Path, device: &Device) -> Result<Resumed> {
     let state = TrainState {
         opt,
         rng,
-        next_step: record.next_step,
+        step: record.step,
         best_val: Some(record.best_val),
     };
     Ok(Resumed {
@@ -602,12 +607,13 @@ mod tests {
                 lr: 0.0,
                 ..AdamWParams::default()
             },
-            next_step: 251,
-            adam_t: 251,
+            step: 250,
+            adam_t: 250,
             rng_state: 0x1234_5678_9abc_def1,
             best_val: 3.9262,
             corpus: CorpusId {
-                tokens: 4_164_717,
+                train_tokens: 3_748_245,
+                val_tokens: 416_472,
                 hash: 0x00a3_f1c9_e4b7_d205,
             },
         }
@@ -616,7 +622,7 @@ mod tests {
     #[test]
     fn run_record_round_trips() {
         let text = run_record_to_text(&run_record());
-        assert!(text.starts_with("pllm train-state v1\n"));
+        assert!(text.starts_with("pllm train-state v2\n"));
         assert!(
             text.contains("corpus_hash 00a3f1c9e4b7d205\n"),
             "hash is 16 hex digits: {text}"
@@ -630,9 +636,9 @@ mod tests {
         let cases = [
             (
                 "wrong header",
-                good.replace("train-state v1", "train-state v2"),
+                good.replace("train-state v2", "train-state v1"),
             ),
-            ("missing key", good.replace("adam_t 251\n", "")),
+            ("missing key", good.replace("adam_t 250\n", "")),
             ("unknown key", format!("{good}momentum 0.9\n")),
             ("duplicate key", format!("{good}seed 7\n")),
             ("bad hash", good.replace("00a3f1c9e4b7d205", "not-hex")),
@@ -776,7 +782,7 @@ mod tests {
 
         // Resumed from disk, extended to 2N.
         let mut resumed = load_run(&dir.join("last"), &Device::Cpu).unwrap();
-        assert_eq!(resumed.state.next_step, n + 1);
+        assert_eq!(resumed.state.step, n);
         assert_eq!(resumed.corpus, data.corpus_id());
         resumed.settings.steps = 2 * n;
         crate::train::train(

@@ -161,6 +161,71 @@ Comparisons between models must use **validation**. A larger model memorizes
 its training split more easily, so comparing training losses across model
 sizes is misleading.
 
+### What to hold out
+
+Where the cut goes decides what the validation loss measures.
+
+For the news corpus, the last 10% is a fair sample. Its lines are 100,000
+unrelated sentences, so the tail is the same kind of text as the rest, and
+no sentence in it continues one from the training split.
+
+A corpus of novels is different. Joined into one file and cut at 90%, the
+validation split is the end of whichever books come last. The model has
+trained on the beginning of one of them: its characters, its places, its
+author's favourite turns. The loss then partly measures how well the model
+remembers that book, and it comes out too low.
+
+So with books, whole books are held out. The novel corpus here has 21
+works. Two of them, Fontane's *Effi Briest* and Kafka's *Die Verwandlung*,
+are validation only:
+
+| | works | bytes |
+|---|---|---|
+| training | 19 | 9,619,167 |
+| validation | 2 | 726,231 (7.0%) |
+
+Two books rather than one, so that a single style does not decide the
+number, and two authors for the same reason. What this measures is prose
+from *books* the model has never seen, not from *authors* it has never
+seen: other works by Fontane and Kafka are in the training split.
+
+The held-out text has to stay out of the tokenizer as well. The merge table
+is learned from text too. If it has seen the validation books, their
+frequent words have already become single tokens, and the validation loss
+profits from text that was supposed to be unseen. This leak is easy to miss
+because building the merge table does not look like training.
+
+Two things that matter less than they seem to:
+
+- **Joining files creates false neighbours.** The last token of one book is
+  followed by the first of the next. A window of $T$ tokens crosses a given
+  seam from at most $T$ starting positions. With 18 seams and $T = 64$, that
+  is at most 1152 windows out of about 3.5 million, or 0.03%.
+- **The merge table hardly notices the seams either.** 18 byte pairs out of
+  9.6 million cannot change which pair is the most frequent.
+
+[Running it](cli.md#validating-on-other-text) shows the commands.
+
+### Comparing losses across corpora
+
+A new corpus brings a new merge table, and the loss in nats per token then
+changes its meaning: longer tokens are fewer and harder to predict. Loss
+values from two corpora, or two vocabulary sizes, cannot be compared
+directly. Divided by the bytes they cover, they can:
+
+$$
+\text{bits per byte} = \frac{L \cdot n_{\text{tokens}}}{\ln 2 \cdot n_{\text{bytes}}}
+$$
+
+Both counts are taken on the validation text. This is the compression view
+from above in its usual unit: how many bits the model needs for each byte of
+text. `pllm train` prints it next to every validation loss, and
+[E4](experiments.md#e4-german-against-english) uses it to compare German
+with English.
+
+The unit is comparable, but the texts may still differ in difficulty. A
+lower value on novels than on news can mean a better model or easier text.
+
 ## A lesson from a real bug
 
 The first run of this model scored validation 4.35 — *better* than the final

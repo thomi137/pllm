@@ -1,0 +1,130 @@
+# Korpus für pllm — kuratierte Auswahl deutscher Literatur
+#
+# Ein Werk pro Zeile:  Autor | Titel | Notiz
+# Leerzeilen und Zeilen mit # werden ignoriert.
+#
+# Auswahlkriterien:
+#   - in der Schweiz gemeinfrei (Todesjahr + 70, ab 1. Januar des Folgejahrs)
+#   - über gutenberg.org beschaffbar (US-Recht: Erscheinungsjahr bis 1930)
+#   - zusammenhängender Fliesstext, keine Gedichtbände, keine Briefsammlungen
+#   - Orthographie ab etwa 1880, also kein "seyn", kein "Thor"
+#
+# Das Skript sucht jedes Werk über gutendex und lädt die UTF-8-Textfassung.
+# Nicht gefundene Zeilen werden gemeldet, nicht stillschweigend übersprungen.
+# Was es nicht findet, trägst du mit der Gutenberg-ID nach:  Autor | Titel | id=1234
+
+# ===========================================================================
+# ZWEI RECHTSORDNUNGEN — wichtig beim Beschaffen
+# ===========================================================================
+# Schweiz / EU:  Todesjahr + 70 Jahre.
+# USA:           Erscheinungsjahr + 95 Jahre, Stand 2026 also bis 1930.
+#
+# gutenberg.org sitzt in den USA und folgt US-Recht. Werke, die in der
+# Schweiz frei sind, aber nach 1930 erschienen, stehen dort nicht — die
+# brauchen eine europäische Quelle (siehe unten).
+#
+# Todesjahre der hier gelisteten Autoren:
+#   Storm 1888 · Keller 1890 · Fontane 1898 · Raabe 1910 · Kafka 1924
+#   Rilke 1926 · Hofmannsthal 1929 · Schnitzler 1931 · Wassermann 1934
+#   Roth 1939 · Musil 1942 · Zweig 1942 · H. Mann 1950 · T. Mann 1955
+
+# ===========================================================================
+# Thomas Mann — gemeinfrei in CH/EU seit 1. Januar 2026
+# Hier nur Werke bis 1930, also über gutenberg.org beschaffbar.
+# ===========================================================================
+Thomas Mann | Buddenbrooks | id=34811
+Thomas Mann | Der Zauberberg
+Thomas Mann | Königliche Hoheit
+Thomas Mann | Der Tod in Venedig
+Thomas Mann | Tonio Kröger
+Thomas Mann | Tristan
+Thomas Mann | Herr und Hund
+Thomas Mann | Unordnung und frühes Leid
+Thomas Mann | Mario und der Zauberer
+Thomas Mann | Bekenntnisse des Hochstaplers Felix Krull
+# Letztere Zeile findet das Fragment "Buch der Kindheit" von 1922.
+# Der vollständige Roman von 1954 ist in den USA bis 2050 geschützt,
+# also nicht über gutenberg.org — siehe den Abschnitt am Ende.
+
+# ===========================================================================
+# Kern: späte Erzählprosa, homogene Rechtschreibung
+# ===========================================================================
+Theodor Fontane | Effi Briest
+Theodor Fontane | Frau Jenny Treibel
+Theodor Fontane | Der Stechlin
+Theodor Storm | Der Schimmelreiter
+Theodor Storm | Immensee
+Wilhelm Raabe | Die Chronik der Sperlingsgasse
+# Kellers Novellen stehen nicht einzeln im Katalog, sondern in den Bänden.
+# "Romeo und Julia auf dem Dorfe" ist in Band 1, "Kleider machen Leute" in Band 2.
+Gottfried Keller | Die Leute von Seldwyla Band 1 | id=6696
+Gottfried Keller | Die Leute von Seldwyla Band 2 | id=28042
+
+# ===========================================================================
+# Frühes 20. Jahrhundert — nach der Orthographiekonferenz von 1901
+# ===========================================================================
+Franz Kafka | Die Verwandlung
+Franz Kafka | Der Prozess
+Franz Kafka | Das Schloss
+Rainer Maria Rilke | Die Aufzeichnungen des Malte Laurids Brigge
+Heinrich Mann | Professor Unrat
+
+# ===========================================================================
+# Statt Hesse — gleiche Zeit, gleiches Register, aber gemeinfrei
+# Begründung: Hesse starb 1962, seine Werke sind in der Schweiz erst ab
+# dem 1. Januar 2033 frei. Auf gutenberg.org liegen sie trotzdem, weil
+# US-Recht nur bis 1930 zurückfragt — in der Schweiz nützt das nichts.
+# ===========================================================================
+Robert Musil | Die Verwirrungen des Zöglings Törleß | id=34717
+Stefan Zweig | Amok
+Jakob Wassermann | Caspar Hauser
+# Im ersten Lauf nicht gefunden, mit dem alten Titelabgleich. Nach der
+# Korrektur nochmal versuchen; was dann weiter fehlt, steht nicht im
+# deutschen Katalog und wird gestrichen oder ersetzt:
+#   python3 corpus/fetch_corpus.py --search Zweig data/corpus/
+Stefan Zweig | Verwirrung der Gefühle
+Stefan Zweig | Brief einer Unbekannten
+Joseph Roth | Hiob
+Arthur Schnitzler | Leutnant Gustl
+Arthur Schnitzler | Traumnovelle
+Hugo von Hofmannsthal | Reitergeschichte
+Theodor Fontane | Irrungen, Wirrungen
+
+# ===========================================================================
+# Märchen — stilistisch sehr homogen, nützlich als eigener Teilkorpus
+# Rechtschreibung der Ausgabe von 1857 ist älter: bewusste Entscheidung.
+# ===========================================================================
+Jacob Grimm | Kinder- und Hausmärchen
+
+# ===========================================================================
+# NUR ÜBER EUROPÄISCHE QUELLEN
+# In der Schweiz frei, in den USA noch geschützt. Diese Dateien lädst du
+# von de.wikisource.org, projekt-gutenberg.org oder zeno.org und legst sie
+# von Hand ins Korpusverzeichnis. Die Zeilen stehen auskommentiert, damit
+# das Skript sie nicht vergeblich sucht.
+# ===========================================================================
+# Thomas Mann | Bekenntnisse des Hochstaplers Felix Krull (Roman, 1954)
+# Thomas Mann | Das Gesetz (1944)
+# Thomas Mann | Lotte in Weimar (1939)
+# Joseph Roth | Radetzkymarsch (1932)
+# Robert Musil | Der Mann ohne Eigenschaften (1930–1943)
+# Stefan Zweig | Schachnovelle (1942)
+#
+# Ab 1. Januar 2027 kommt dazu (Todesjahr 1956):
+# Robert Walser | Jakob von Gunten
+# Ab 1. Januar 2028 (Todesjahr 1957):
+# Alfred Döblin | Berlin Alexanderplatz
+
+# ===========================================================================
+# Bewusst NICHT drin
+# ===========================================================================
+# Goethe, Schiller, E.T.A. Hoffmann, Jean Paul
+#   — Orthographie vor 1850, zu weit weg vom Rest
+# Hermann Hesse
+#   — in der Schweiz erst ab 2033 gemeinfrei
+# Thomas Mann: Joseph und seine Brüder, Doktor Faustus
+#   — Spätwerk, nur über europäische Quellen, und stilistisch ein Ausreisser
+# Nietzsche, Schopenhauer, Betrachtungen eines Unpolitischen
+#   — Sachprosa, anderes Register
+# Gedichtbände
+#   — kurze Zeilen, viele Umbrüche, verzerrt die Tokenstatistik

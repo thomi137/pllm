@@ -69,8 +69,6 @@ start the next before the previous passes its tests.
 | M7 | Resuming a run | A training run stopped at a checkpoint continues to the same result as one that never stopped |
 | M8 | N-gram models | A counting n-gram model trained and measured through the same CLI; the model kind is chosen at train time and read back from the checkpoint |
 
-M2 is deliberately thrown away after it teaches its lesson. It is not a
-dependency of M3 onwards.
 
 ## 6. Architecture intent
 
@@ -86,7 +84,7 @@ crates/plot        no dependencies at all — pure std; draws the book's figures
 
 Everything is Rust, including the tooling around the book: `plot` reads
 the experiment CSVs and writes the SVG figures. It depends on no other
-crate and nothing depends on it.
+crate and nothing depends on it. An exception to this rule are scripts that do not have anything to do with the LLM itself but serve as a means of data preparation (e.g. downloading corpora). Those may be also written in Python.
 
 The rule that matters: **`cli` contains no logic worth testing.** If a decision
 is being made in `cli`, it belongs in `model` or `tokenizer`.
@@ -99,7 +97,7 @@ is recorded in `design.md`. Do not revisit it here.
 - **Rust stable.** No nightly features.
 - **CPU-first.** GPU via candle's optional backends is allowed but never
   required; the project must remain runnable on a laptop.
-- **Small data.** Corpora of a few MB. If something needs more data to be
+- **Data.** Corpora of a few MB. If something needs more data to be
   demonstrable, it is out of scope.
 - **Legibility over cleverness.** Code is read far more than run here. Name
   tensor dimensions in comments (`[B, T, C]`) at every shape change.

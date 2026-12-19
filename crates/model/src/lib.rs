@@ -39,13 +39,20 @@ pub fn load_corpus(
     corpus_path: impl AsRef<Path>,
     merges_path: impl AsRef<Path>,
 ) -> Result<(Vec<u32>, Bpe)> {
-    let raw = fs::read_to_string(corpus_path).map_err(candle_core::Error::wrap)?;
-    let text = clean(&raw);
     let table = fs::read_to_string(merges_path).map_err(candle_core::Error::wrap)?;
     let bpe = Bpe::from_string_repr(&table)
         .map_err(|e| candle_core::Error::Msg(format!("merge table: {e}")))?;
 
-    Ok((bpe.encode(&text), bpe))
+    Ok((encode_file(corpus_path.as_ref(), &bpe)?, bpe))
+}
+
+/// Reads a text file, cleans it and tokenizes it with `bpe`: the one way
+/// text becomes training or validation tokens, so both see the same
+/// cleaning.
+pub fn encode_file(path: &Path, bpe: &Bpe) -> Result<Vec<u32>> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| candle_core::Error::Msg(format!("{}: {e}", path.display())))?;
+    Ok(bpe.encode(&clean(&raw)))
 }
 
 /// A freshly initialised transformer and the `VarMap` that owns its

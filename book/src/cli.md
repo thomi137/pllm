@@ -26,13 +26,14 @@ has a test.
 pllm tokenize <corpus> [--merges 900] [--out out/bpe-de.txt]
 ```
 
-Reads a Leipzig corpus file and learns `--merges` merge rules, as in
+Reads a text file and learns `--merges` merge rules, as in
 [Tokenization](tokenizer.md). The vocabulary is $V = 256 + \text{merges}$:
 the 256 raw bytes, plus one token per merge. 900 merges give the
 $V = 1156$ used throughout this book.
 
 Before training, the corpus is cleaned: the sentence ids and tabs that start
-every Leipzig line are removed. The cleaning happens inside the tokenizer,
+every line of a Leipzig news file are removed, and so are blank lines. Plain
+text, such as a novel, has no ids and keeps its line breaks. The cleaning happens inside the tokenizer,
 not in the command line, because the merge table and every model trained on
 it must see exactly the same text. When the model once read the corpus
 without cleaning it, sentence numbers became frequent tokens the tokenizer
@@ -51,7 +52,7 @@ table is any good:
 ## `train`: from text to a checkpoint
 
 ```sh
-pllm train <corpus> [--merges-file out/bpe-de.txt] [--out ckpt]
+pllm train <corpus> [--val-file <text>] [--merges-file out/bpe-de.txt] [--out ckpt]
            [--steps 1500] [--lr 1e-3] [--warmup 0] [--eval-every 250]
            [--batch 32] [--seed 1234]
            [--block 64] [--n-embd 256] [--n-head 4] [--n-layer 4] [--dropout 0]
@@ -75,13 +76,44 @@ heads, no dropout, learning rate $10^{-3}$, 1500 steps. `--n-layer 0` gives
 the ablation from that chapter: a bigram factorised through $C$ dimensions.
 
 While it runs, a progress bar shows the step and the time per step. At every
-evaluation it prints the training and validation loss:
+evaluation it prints the training and validation loss, and the validation
+loss once more in [bits per byte](loss.md#comparing-losses-across-corpora):
 
 ```text
-step     0  train 7.0869  val 7.0901
-step   250  train 4.6309  val 4.7899
-...
+step     0  train ...  val ...  (... bits/byte)
+step   250  train ...  val ...  (... bits/byte)
 ```
+
+Step $k$ means *after $k$ updates*. Step 0 is the untrained model, so its
+loss should be close to $\ln V$, and `--steps 1500` does 1500 updates. The
+runs reported in this book up to December 2026 counted differently: their
+step $k$ came after $k + 1$ updates. One update more or less does not change
+any conclusion drawn from them.
+
+### Validating on other text
+
+By default the last 10% of the corpus is held out. That suits a file of
+unrelated sentences. For a corpus of whole books it does not, for the
+reasons given in [What to hold out](loss.md#what-to-hold-out), and
+`--val-file` names a separate text instead. The whole corpus is then
+training text:
+
+```sh
+# 19 novels to train on, two held out
+cat data/corpus/*.txt     > data/train.txt
+cat data/corpus/val/*.txt > data/val.txt
+
+# the merge table sees the training text only
+pllm tokenize data/train.txt --merges 900 --out data/bpe-de.txt
+pllm train data/train.txt --val-file data/val.txt \
+     --merges-file data/bpe-de.txt --out out/ckpt-lit
+```
+
+`train` cannot check that the two files are really separate, or that the
+merge table was learned without the validation text. Keeping the validation
+books in a directory of their own is what guarantees it: `*.txt` does not
+reach into `val/`.
+
 ### What a checkpoint is
 
 At every evaluation, `train` writes a **checkpoint**: everything needed to
@@ -161,7 +193,7 @@ steps to rebuild. Until then it is a different optimiser. So every
 checkpoint `train` writes carries two more files:
 
 ```text
-train_state.txt        next step, t, the batch generator's state,
+train_state.txt        steps done, t, the batch generator's state,
                        best val loss, the settings, a fingerprint of the corpus
 optimizer.safetensors  m and v for every parameter
 ```
@@ -174,11 +206,11 @@ details make it exact:
 - **Nothing about the run is taken from flags.** Learning rate, batch size,
   seed and architecture come from the checkpoint; only `--steps` can
   change.
-- **The corpus must be the same.** It is checked by a hash over the token
-  stream, not only by its length. The validation set is the last 10% of
-  the corpus, so a different corpus would also mean a different validation
-  set, and the losses before and after the resume would no longer be
-  comparable.
+- **The text must be the same**, training and validation. Both are checked by
+  their lengths and by a hash over their tokens. With other validation
+  text, the losses before and after the resume would no longer be
+  comparable. A run started with `--val-file` therefore needs the same
+  `--val-file` to resume.
 - **Evaluation does not touch the training batches.** The loss estimates
   draw from their own random numbers. Otherwise every evaluation would
   shift which batches training sees next, and a run that evaluated at

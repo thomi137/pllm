@@ -17,7 +17,7 @@ use crate::optim::{AdamW, AdamWParams};
 /// Everything about a run that is not the model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrainSettings {
-    /// Optimiser steps. The loop runs steps 0..=steps, as M3 and M4 did.
+    /// Optimiser updates in the whole run.
     pub steps: usize,
     /// Peak learning rate for AdamW.
     pub lr: f64,
@@ -58,19 +58,21 @@ pub struct Losses {
     pub val: f64,
 }
 
-/// What the loop tells its caller after every step.
+/// What the loop tells its caller: once before the first update, then after
+/// every one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StepReport {
-    /// The step just taken, 0..=steps.
+    /// Updates done so far: 0 is the untrained model, `steps` the end.
     pub step: usize,
-    /// The last step of the run, for a progress bar's length.
+    /// Updates in the whole run, for a progress bar's length.
     pub steps: usize,
     /// Present only at evaluation steps.
     pub losses: Option<Losses>,
     /// True at an evaluation whose val loss is the lowest of the run so
     /// far, resumes included: the moment to write `best/`.
     pub is_best: bool,
-    /// Mean wall time per training step so far, loss estimates excluded.
+    /// Mean wall time per update so far, loss estimates excluded. 0 before
+    /// the first update.
     pub secs_per_step: f64,
 }
 
@@ -87,8 +89,8 @@ pub struct TrainState {
     pub opt: AdamW,
     /// Draws the training batches, and nothing else.
     pub rng: Rng,
-    /// The step the loop takes next. 0 for a fresh run.
-    pub next_step: usize,
+    /// Updates done so far. 0 for a fresh run.
+    pub step: usize,
     /// Lowest val loss measured so far, so `best/` is only ever replaced by
     /// a better model, across a resume too.
     pub best_val: Option<f64>,
@@ -100,7 +102,7 @@ impl TrainState {
         Ok(TrainState {
             opt: AdamW::new(varmap, AdamWParams::default())?,
             rng: Rng::new(settings.seed),
-            next_step: 0,
+            step: 0,
             best_val: None,
         })
     }
@@ -120,6 +122,10 @@ fn eval_rng(settings: &TrainSettings, step: usize) -> Rng {
 
 /// Trains `model`, whose parameters are `varmap`, on `data`, from wherever
 /// `state` stands to `settings.steps`.
+///
+/// Step k means "after k updates". A fresh run therefore first measures the
+/// untrained model as step 0, which should come out near ln V, and then does
+/// exactly `settings.steps` updates.
 ///
 /// `on_step` runs after every step and sees a [`StepReport`] and the state
 /// after that step. It is where the caller hangs a progress bar and saves
@@ -144,15 +150,21 @@ pub fn train(
 
     let mut last = None;
     let mut train_time = Duration::ZERO;
-    let first = state.next_step;
+    let resumed_at = state.step;
+    // A fresh run starts with step 0, which measures and does not update. A
+    // resumed run measured its current step before it stopped.
+    let first = if resumed_at == 0 { 0 } else { resumed_at + 1 };
     for step in first..=settings.steps {
-        let t0 = Instant::now();
-        state.opt.params.lr = learning_rate(step, settings.lr, settings.warmup_steps);
-        let (x, y) = data.batch(Split::Train, shape, &mut state.rng, device)?; // [B, T] each
-        let loss = model.loss(&x, &y, Mode::Train)?;
-        state.opt.backward_step(&loss)?;
-        train_time += t0.elapsed();
-        state.next_step = step + 1;
+        if step > 0 {
+            let t0 = Instant::now();
+            // step - 1 updates came before this one.
+            state.opt.params.lr = learning_rate(step - 1, settings.lr, settings.warmup_steps);
+            let (x, y) = data.batch(Split::Train, shape, &mut state.rng, device)?; // [B, T] each
+            let loss = model.loss(&x, &y, Mode::Train)?;
+            state.opt.backward_step(&loss)?;
+            train_time += t0.elapsed();
+            state.step = step;
+        }
 
         let mut is_best = false;
         let losses = if is_eval_step(step, settings) {
@@ -175,7 +187,8 @@ pub fn train(
             steps: settings.steps,
             losses,
             is_best,
-            secs_per_step: train_time.as_secs_f64() / (step + 1 - first) as f64,
+            // max(1): at step 0 there is no update to divide by yet.
+            secs_per_step: train_time.as_secs_f64() / (step - resumed_at).max(1) as f64,
         };
         if on_step(&report, state)?.is_break() {
             break;
@@ -230,7 +243,7 @@ impl RunLog {
     /// existing file continued for a resumed one, so a resumed run's log
     /// holds the whole run.
     pub fn for_run(path: Option<&std::path::Path>, state: &TrainState) -> Result<Self> {
-        if state.next_step == 0 {
+        if state.step == 0 {
             return Self::create(path);
         }
         let Some(path) = path else {
@@ -258,11 +271,12 @@ impl RunLog {
     }
 }
 
-/// Learning rate at `step`, with an optional linear warmup.
+/// Learning rate for the update that follows `step` earlier ones, with an
+/// optional linear warmup.
 ///
-/// For the first `warmup_steps` steps the rate climbs linearly from
+/// For the first `warmup_steps` updates the rate climbs linearly from
 /// `peak / warmup_steps` to `peak`, then stays there. `warmup_steps = 0`
-/// means no warmup: `peak` from step 0 on.
+/// means no warmup: `peak` from the first update on.
 ///
 /// Why warmup exists at all: AdamW divides each update by a running
 /// estimate of the gradient's magnitude, and in the first steps that
@@ -474,6 +488,32 @@ mod tests {
         let at: Vec<usize> = evals.iter().map(|(s, _)| *s).collect();
         assert_eq!(at, vec![0, 5, 10, 12]);
         assert_eq!(last, Some(evals.last().unwrap().1));
+    }
+
+    /// Step k is "after k updates": step 0 leaves the weights alone, and N
+    /// steps are N updates, not N + 1.
+    #[test]
+    fn steps_count_updates_and_step_0_is_the_untrained_model() {
+        let (model, varmap, data) = toy();
+        let weights = || -> Vec<Vec<f32>> {
+            let map = varmap.data().lock().unwrap();
+            let mut named: Vec<_> = map.iter().collect();
+            named.sort_by(|a, b| a.0.cmp(b.0));
+            named
+                .iter()
+                .map(|(_, v)| v.as_tensor().flatten_all().unwrap().to_vec1().unwrap())
+                .collect()
+        };
+        let before = weights();
+        let mut updates = Vec::new();
+        run(&model, &varmap, &data, &toy_settings(3), |r, st| {
+            assert_eq!(r.step, st.step);
+            assert_eq!(weights() == before, r.step == 0, "step {}", r.step);
+            updates.push(st.opt.t());
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        assert_eq!(updates, vec![0, 1, 2, 3], "AdamW's own count agrees");
     }
 
     #[test]

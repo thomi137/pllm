@@ -105,9 +105,8 @@ fn main() -> candle_core::Result<()> {
         Ok(ControlFlow::Continue(()))
     })?;
     println!(
-        "\ntraining: {:.1}s total, {per_step:.3} s/step over {} steps",
-        t0.elapsed().as_secs_f32(),
-        steps + 1
+        "\ntraining: {:.1}s total, {per_step:.3} s/step over {steps} steps",
+        t0.elapsed().as_secs_f32()
     );
     println!(
         "projected for 3000 steps: {:.0} min",
