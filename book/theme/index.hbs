@@ -254,7 +254,15 @@
                     </nav>
 
                     <footer class="copyright">
-                        <p>&copy; 2026 Thomas Prosser. Licensed under <a href="https://github.com/thomi137/pllm/blob/master/LICENSE">MIT</a>.</p>
+                        <p>&copy; <span id="copyright-year">2026</span> Thomas Prosser. Licensed under <a href="https://github.com/thomi137/pllm/blob/master/LICENSE">MIT</a>.</p>
+                        <p id="last-updated"></p>
+                        <!-- The year is the reader's current one; 2026 shows without JavaScript.
+                             lastModified is the server's Last-Modified header: on GitHub Pages,
+                             the time of the last deployment. Shown in the reader's time zone. -->
+                        <script>
+                            document.getElementById("copyright-year").textContent = new Date().getFullYear();
+                            document.getElementById("last-updated").textContent = "Last updated: " + new Date(document.lastModified).toLocaleString("de-CH", { dateStyle: "full", timeStyle: "long" });
+                        </script>
                     </footer>
                 </div>
             </div>
