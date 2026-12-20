@@ -10,8 +10,20 @@ throughout — start with [Notation](notation.md) and return there whenever a
 symbol is unfamiliar.
 
 The text explains the mechanism, not the implementation. Where a measured
-number appears, it comes from an actual training run on 11 MB of German news
-text with a vocabulary of 1156 tokens.
+number appears, it comes from an actual training run. Unless the text says
+otherwise, that run used 11 MB of German news and a vocabulary of 1156 tokens.
+
+## How it is organised
+
+- **Text becomes numbers**: the tokenizer and the embedding.
+- **Learning, with the simplest model**: gradients, loss and optimizer,
+  worked out on a bigram model so simple that counting would give the same
+  answer.
+- **The transformer**: the mechanism, what it does on real text, and how it
+  writes.
+- **Data and experiments**: which text to train on and how to judge the
+  result, the commands to run it, and six measured questions.
+- **Perspective**: what would change at a larger scale, and what would not.
 
 ## What this is not
 
@@ -39,6 +51,10 @@ chapter [4](autograd.md) uses nothing from the chapters before it.
 **Transformer only** if the mechanism of attention is the goal: read
 [Notation](notation.md), then [8](transformer.md). It refers back to the
 bigram model as a baseline, but the argument stands alone.
+
+**Data only** if the model is clear and the question is what to train it on:
+chapter [11](data.md) covers held-out text and bits per byte, and
+[E6](experiments.md#e6-news-against-novels) shows them in use.
 
 ## API documentation
 

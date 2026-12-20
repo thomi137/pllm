@@ -33,11 +33,11 @@ $V = 1156$ used throughout this book.
 
 Before training, the corpus is cleaned: the sentence ids and tabs that start
 every line of a Leipzig news file are removed, and so are blank lines. Plain
-text, such as a novel, has no ids and keeps its line breaks. The cleaning happens inside the tokenizer,
-not in the command line, because the merge table and every model trained on
-it must see exactly the same text. When the model once read the corpus
-without cleaning it, sentence numbers became frequent tokens the tokenizer
-had never seen, and the loss looked better for it.
+text, such as a novel, has no ids and keeps its line breaks. The cleaning
+happens inside the tokenizer, not in the command line, because the merge
+table and every model trained on it must see exactly the same text.
+[Data](data.md#cleaning-and-a-lesson-from-a-real-bug) tells what happened
+when they did not.
 
 It writes the merge table and prints three numbers that say whether the
 table is any good:
@@ -77,7 +77,7 @@ the ablation from that chapter: a bigram factorised through $C$ dimensions.
 
 While it runs, a progress bar shows the step and the time per step. At every
 evaluation it prints the training and validation loss, and the validation
-loss once more in [bits per byte](loss.md#comparing-losses-across-corpora):
+loss once more in [bits per byte](data.md#bits-per-byte):
 
 ```text
 step     0  train ...  val ...  (... bits/byte)
@@ -94,7 +94,7 @@ any conclusion drawn from them.
 
 By default the last 10% of the corpus is held out. That suits a file of
 unrelated sentences. For a corpus of whole books it does not, for the
-reasons given in [What to hold out](loss.md#what-to-hold-out), and
+reasons given in [What to hold out](data.md#what-to-hold-out), and
 `--val-file` names a separate text instead. The whole corpus is then
 training text:
 

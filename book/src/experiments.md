@@ -344,7 +344,7 @@ the answer survive a longer training run?
 **Setup.** The novels are 19 German works, from Keller to Kafka and Thomas
 Mann, 9.6 MB in one file. Validation is on two whole books that neither the
 model nor the tokenizer has seen, *Effi Briest* and *Die Verwandlung*,
-for the reason given in [What to hold out](loss.md#what-to-hold-out). The
+for the reason given in [What to hold out](data.md#what-to-hold-out). The
 news side is the corpus of E1 to E5. Two comparisons:
 
 - **Short, same vocabulary size.** 900 merges on each corpus, 1500 steps,
@@ -458,6 +458,14 @@ Both curves go flat. Averaged over four evaluations at a time, the novels
 loss fell by 0.040 nats, then 0.015, then 0.003, up to step 10,000, while
 the train loss kept falling. More steps at this learning rate would mostly
 widen the gap between train and val.
+
+**What it means in practice.** None of this ranks the two corpora. It says
+that the choice of corpus decides what the same training time buys. The
+novels model is below the news pair's final 2.174 by step 1000 in both runs
+(2.146 and 2.142), a third of the steps earlier. In the long runs it first
+passes the news model's best value, 1.850 at step 9250, at step 5250. The
+second comparison is the weaker one: one run each, and different vocabulary
+sizes.
 
 **Caveat.** The long comparison is one run per corpus, with no noise
 estimate, and the vocabulary sizes differ. Bits per byte makes the units

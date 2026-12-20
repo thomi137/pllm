@@ -123,5 +123,7 @@
 - OPUS / Europarl, [opus.nlpl.eu][opus] —
   parallel corpora, useful when comparing tokenizer behaviour across
   languages on identical content
+- Project Gutenberg, [gutenberg.org][gutenberg] —
+  the 21 German novels and novellas of [Data](data.md), as plain text
 
 {{#include links.md}}
