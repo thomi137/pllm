@@ -1,4 +1,4 @@
-//! The six M6 figures. Each function takes the numbers it draws, already
+//! The figures of the experiments page, E1 to E6. Each function takes the numbers it draws, already
 //! read and averaged, and returns one SVG document.
 //!
 //! Layout is in pixels of a 640-wide figure. Each function reads top to
@@ -611,6 +611,70 @@ pub fn corpus(groups: &[LanguagePair], bg: Style) -> String {
     c.finish("German against English in bits per byte", &desc.join("; "))
 }
 
+/// One corpus's val curve, in bits per byte.
+pub struct CorpusCurve {
+    pub name: String,
+    /// `(step, bits per byte)`.
+    pub points: Vec<(f64, f64)>,
+}
+
+/// E6: bits per byte against step, one long run per corpus.
+pub fn news_novels(news: &CorpusCurve, novels: &CorpusCurve, bg: Style) -> String {
+    let a = Area {
+        l: 72.0,
+        r: 530.0,
+        t: 40.0,
+        b: 320.0,
+    };
+    let mut c = Canvas::new(640.0, 380.0, bg);
+    let k = c.colors();
+    let x = Linear::new((0.0, 10000.0), (a.l, a.r));
+    let y = Linear::new((1.7, 2.6), (a.b, a.t));
+    let axes = Axes {
+        x: &x,
+        y: &y,
+        xticks: labelled(&ticks(0.0, 10000.0, 2000.0), 0),
+        yticks: labelled(&ticks(1.7, 2.6, 0.1), 1),
+        xtitle: "step",
+        ytitle: "val loss (bits per byte)",
+    };
+    frame(&mut c, a, &axes);
+    // Step 0 (about 3.6) is off the top, as in the depth figure.
+    c.clip_to("plot", a);
+
+    let mut desc = Vec::new();
+    // German news keeps the blue it has in E4.
+    for (curve, color) in [(news, k.blue), (novels, k.orange)] {
+        let line: Vec<(f64, f64)> = curve
+            .points
+            .iter()
+            .map(|&(s, v)| (x.at(s), y.at(v)))
+            .collect();
+        c.polyline(&line, color, Some("plot"));
+        if let Some(&(s, v)) = curve.points.last() {
+            c.dot(x.at(s), y.at(v), color, DOT_R);
+            c.text(
+                x.at(s) + 10.0,
+                y.at(v) + 4.0,
+                &format!("{}  {v:.3}", curve.name),
+                Anchor::Start,
+                k.ink,
+                LABEL,
+            );
+            desc.push(format!("{}: {v:.3} at step {s}", curve.name));
+        }
+    }
+    c.text(
+        a.l,
+        24.0,
+        "Bits per byte of val text, one run per corpus; step 0 is off the top",
+        Anchor::Start,
+        k.ink,
+        TITLE,
+    );
+    c.finish("News against novels in bits per byte", &desc.join("; "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,6 +822,17 @@ mod tests {
                     de: 3.4,
                     en: 3.4,
                 }],
+                bg,
+            ),
+            news_novels(
+                &CorpusCurve {
+                    name: "news".to_string(),
+                    points: vec![(0.0, 3.6), (10000.0, 1.9)],
+                },
+                &CorpusCurve {
+                    name: "novels".to_string(),
+                    points: vec![(0.0, 3.7), (10000.0, 1.8)],
+                },
                 bg,
             ),
         ]

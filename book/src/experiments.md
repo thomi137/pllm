@@ -18,11 +18,12 @@ only the standard library; `--transparent` drops the white background.
   `target/release/pllm`. The two experiment programs are examples in the
   model crate and are run through `cargo run --release -p pllm-model
   --example …`.
-- Unless a section says otherwise, a run is the default `pllm train`:
+- Unless a section says otherwise (E6 does), a run is the default `pllm train`:
   $C = 256$, $T = 64$, 4 heads, batch 32, 1500 steps, AdamW at
   $10^{-3}$, BPE with 900 merges ($V = 1156$), on the German Leipzig news
   corpus.
-- Every training configuration was run **twice**. candle cannot seed its
+- Every training configuration was run **twice**, except the two long
+  runs of E6. candle cannot seed its
   CPU random generator, so two runs with the same settings start from
   different weights (see [measuring](measuring.md)). The *noise* of a
   configuration is $|a - b|$ between its two runs; a difference between
@@ -32,7 +33,7 @@ only the standard library; `--transparent` drops the white background.
   unaffected by that; the seconds per step in the logs are not comparable
   with the 2.19 s/step of [measuring](measuring.md) and are not used here.
 
-The training runs, all of them, were these loops (corpus and merge table as
+The training runs of E1 to E5 were these loops (corpus and merge table as
 in [the command line](cli.md)):
 
 ```sh
@@ -334,5 +335,135 @@ The evaluation every 250 steps is coarse, so "between 500 and 750" is as
 precise as the stall can be located. A third run of each configuration
 would settle whether the two-block pair's 0.10 is typical or one unlucky
 pair.
+
+## E6. News against novels
+
+**Question.** Does the same model predict novels better than news? And does
+the answer survive a longer training run?
+
+**Setup.** The novels are 19 German works, from Keller to Kafka and Thomas
+Mann, 9.6 MB in one file. Validation is on two whole books that neither the
+model nor the tokenizer has seen, *Effi Briest* and *Die Verwandlung*,
+for the reason given in [What to hold out](loss.md#what-to-hold-out). The
+news side is the corpus of E1 to E5. Two comparisons:
+
+- **Short, same vocabulary size.** 900 merges on each corpus, 1500 steps,
+  two runs each. The news pair is `depth-L4-a/b` of E5.
+- **Long.** 10,000 steps, one run each. The news run uses 2000 merges
+  ($V = 2256$), the novels run 900 ($V = 1156$), so only bits per byte can
+  compare them. Novels run a is the first 1500 steps of the long novels run:
+  the learning rate is constant, so a longer run begins exactly like a
+  shorter one.
+
+```sh
+N=data/deu_news_2025_100K-sentences.txt
+pllm tokenize data/train.txt --merges 900  --out data/bpe-de.txt
+pllm tokenize $N             --merges 2000 --out out/bpe-de-2000.txt
+
+# novels: the long run, whose first 1500 steps are run a, then run b
+pllm train data/train.txt --val-file data/val.txt --merges-file data/bpe-de.txt \
+     --steps 10000 --out out/ckpt-lit   --log out/run-lit.csv
+pllm train data/train.txt --val-file data/val.txt --merges-file data/bpe-de.txt \
+     --steps 1500  --out out/ckpt-lit-b --log out/run-lit-b.csv
+# news: the long run
+pllm train $N --merges-file out/bpe-de-2000.txt \
+     --steps 10000 --out out/ckpt-10000 --log out/run-10000.csv
+```
+
+Both long runs were really made in two parts, 3000 steps and then
+`--resume` to 10,000, which gives the same result as one run. The losses
+are those of the training log. (The news log's first 3000 steps were kept
+only as printed output, so `news-V2256.csv` has four decimals there and no
+timings.)
+
+**Number.** The short comparison, at step 1500:
+
+| | News | Novels |
+|---|---|---|
+| bytes per token | 2.64 | 2.79 |
+| run a, val loss (nats/token) | 3.987 | 3.964 |
+| run b, val loss (nats/token) | 3.967 | 3.961 |
+| mean, val loss (nats/token) | 3.977 | 3.963 |
+| run a, bits/byte | 2.180 | 2.051 |
+| run b, bits/byte | 2.169 | 2.050 |
+| mean, bits/byte | **2.174** | **2.051** |
+| noise $\lvert a - b \rvert$ | 0.011 | 0.001 |
+
+The long runs:
+
+| | News, $V = 2256$ | Novels, $V = 1156$ |
+|---|---|---|
+| bytes per token | 3.10 | 2.79 |
+| best val loss (nats/token) | 3.971 | 3.456 |
+| best, bits/byte | **1.850** (step 9250) | **1.789** (step 9500) |
+| step 10,000, bits/byte | 1.867 | 1.798 |
+| train/val gap at step 10,000 (nats/token) | 0.74 | 0.45 |
+
+<img class="fig-light" src="img/e6-news-novels.svg" alt="Bits per byte over 10,000 steps: the novels curve lies below the news curve at every evaluation after step 0 and ends at 1.798 against 1.867; both flatten towards the end.">
+<img class="fig-dark" src="img/e6-news-novels-dark.svg" alt="Bits per byte over 10,000 steps: the novels curve lies below the news curve at every evaluation after step 0 and ends at 1.798 against 1.867; both flatten towards the end.">
+
+**What it sounds like.** The novels model at two points of the long run,
+with the same prompt, seed and sampler ($\tau = 0.8$, top-$p$ 0.9). At step
+3000:
+
+```text
+Der
+Daumer werden kann, die Atdit, die von der erste Schneelknechtungen,
+verbietenen Augenblicksfällig an der Hand lag. Dann er bleich
+erzählte, daß er zuerst die Gebärde, in denen nicht zu sagen, der
+drückte sein Unterantwort, das mit ihr aufgeschlossen wandelte er ihr
+Mitter auf dem Werkmal, der den Morgen der Ton von
+unstehen und suchte, in seinem Säulen der richtige Aufbruch des
+Zahnsäumens. [...]
+```
+
+At step 9500, the best checkpoint:
+
+```text
+Der
+Friede des Verlangens war, einfach mit Glasscheibe, verborgene
+Menge, die wir uns nicht finden, meinetwegen tat über das Talent!"
+Eine Erlebnis befinde mich auch, daß ich zu einem Weilchen von
+Morgensrätenstab gesteckt habe, daß alles nur die Türe gesehen, die
+damals innerlich, da ich versammelt habe.
+Was für ein mal wiederkam und sanft und verliebt wurde. Es war dasselbe
+Weihnachtssonneur, und ich war von meiner Neigung
+bescheiden [...]
+```
+
+The early sample is full of words that do not exist (*Schneelknechtungen*,
+*Zahnsäumens*); the later one has few (*Morgensrätenstab*,
+*Weihnachtssonneur*), and its phrases hold together for longer. Neither
+means anything. The line breaks are learned too: the books are wrapped at
+about 70 characters, and the model wraps its own text. One sample each is an
+illustration, not a measurement.
+
+**Conclusion.** With the same vocabulary size and the same 1500 steps, the
+novels cost 2.051 bits per byte against 2.174 for news: 0.124 less, about
+6%. The larger noise is 0.011, so the rule asks for more than 0.022,
+and the difference counts.
+
+The raw losses would have hidden it. 3.963 against 3.977 nats per token
+is a difference of 0.014, within the noise of the news pair. But a novels
+token covers 2.79 bytes and a news token 2.64: for the same price per token,
+the novels model predicts more text.
+
+In the long runs the novels stay ahead, by 0.061 bits per byte at the best
+checkpoints, about 3%. Raw losses would have said 3.971 against 3.456, a
+lead of 13%. Most of that is the vocabulary: a token of the news model
+carries 3.10 bytes and one of the novels model 2.79, so each is a bigger
+guess.
+
+Both curves go flat. Averaged over four evaluations at a time, the novels
+loss fell by 0.040 nats, then 0.015, then 0.003, up to step 10,000, while
+the train loss kept falling. More steps at this learning rate would mostly
+widen the gap between train and val.
+
+**Caveat.** The long comparison is one run per corpus, with no noise
+estimate, and the vocabulary sizes differ. Bits per byte makes the units
+equal, not the models. In both comparisons the val texts differ, so a
+lower number can mean easier text as much as a better model. The novels are
+also validated on two books only, and Fontane and Kafka both have other
+books in the training set: the books are unseen, the authors are not.
 
 {{#include links.md}}

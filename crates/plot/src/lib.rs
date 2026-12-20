@@ -14,11 +14,11 @@ pub mod svg;
 use std::path::Path;
 
 use csv::Table;
-use figures::{Bin, DepthCurve, LanguagePair};
+use figures::{Bin, CorpusCurve, DepthCurve, LanguagePair};
 use scale::mean;
 pub use svg::{Background, Style, Theme};
 
-/// Every training run in the experiments is this long. A log that ends
+/// Every training run of E1 to E5 is this long. A log of theirs that ends
 /// earlier belongs to a run that has not finished and is left out.
 pub const STEPS: f64 = 1500.0;
 
@@ -65,6 +65,7 @@ fn draw_theme(data: &Path, bg: Style) -> Result<Vec<Figure>, String> {
     add("m6-width", width(data, bg)?);
     add("m6-depth", depth(data, bg)?);
     add("m6-corpus", corpus(data, bg)?);
+    add("e6-news-novels", news_novels(data, bg)?);
     Ok(out)
 }
 
@@ -270,6 +271,45 @@ fn corpus(data: &Path, bg: Style) -> Result<Option<String>, String> {
     Ok(Some(figures::corpus(&groups, bg)))
 }
 
+/// A val curve in bits per byte. The loss is nats per token; the val text
+/// has `tokens` tokens in `bytes` bytes, and ln 2 nats are one bit:
+/// loss · tokens / (ln 2 · bytes).
+pub fn to_bits_per_byte(rows: &[(f64, f64)], tokens: f64, bytes: f64) -> Vec<(f64, f64)> {
+    let factor = tokens / (std::f64::consts::LN_2 * bytes);
+    let mut out = Vec::new();
+    for &(step, loss) in rows {
+        out.push((step, loss * factor));
+    }
+    out
+}
+
+fn news_novels(data: &Path, bg: Style) -> Result<Option<String>, String> {
+    let Some(t) = read(&data.join("news-novels.csv"))? else {
+        return Ok(None);
+    };
+    let mut curves = Vec::new();
+    for name in ["news", "novels"] {
+        for i in 0..t.len() {
+            if t.text(i, "corpus")? != name {
+                continue;
+            }
+            let log = t.text(i, "log")?;
+            let rows = run_log(data, log)?
+                .filter(|rows| !rows.is_empty())
+                .ok_or(format!("news-novels.csv: no run log `{log}`"))?;
+            let (tokens, bytes) = (t.required(i, "val_tokens")?, t.required(i, "val_bytes")?);
+            curves.push(CorpusCurve {
+                name: name.to_string(),
+                points: to_bits_per_byte(&rows, tokens, bytes),
+            });
+        }
+    }
+    let [news, novels] = curves.as_slice() else {
+        return Err("news-novels.csv: needs one `news` row and one `novels` row".to_string());
+    };
+    Ok(Some(figures::news_novels(news, novels, bg)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +342,15 @@ mod tests {
         let a = vec![(0.0, 7.0), (250.0, 5.0)];
         let b = vec![(0.0, 7.0), (200.0, 5.0)];
         assert!(mean_curve(&[a, b]).is_err());
+    }
+
+    #[test]
+    fn bits_per_byte_divides_by_ln_2_and_by_the_bytes_per_token() {
+        // ln 2 nats are 1 bit; at 2 bytes per token that is 0.5 bits per byte.
+        let rows = [(250.0, std::f64::consts::LN_2)];
+        let out = to_bits_per_byte(&rows, 100.0, 200.0);
+        assert_eq!(out[0].0, 250.0);
+        assert!((out[0].1 - 0.5).abs() < 1e-12);
     }
 
     #[test]

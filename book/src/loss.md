@@ -223,6 +223,31 @@ text. `pllm train` prints it next to every validation loss, and
 [E4](experiments.md#e4-german-against-english) uses it to compare German
 with English.
 
+**Why fewer is better.** A token to which the model gave probability $p$
+costs $-\log_2 p$ bits to write down. A certain prediction costs nothing, a
+coin flip one bit, a 1-in-1000 surprise about ten. Bits per byte is the
+total bill divided by the length of the text, so it falls only if the model
+puts more probability on what actually came next. Some reference points:
+
+| | bits/byte |
+|---|---|
+| plain file, no model | 8 |
+| untrained model, all 1156 tokens equally likely (novels) | 3.65 |
+| token frequencies only, no context (German news) | 3.39 |
+| the best model of [E6](experiments.md#e6-news-against-novels) (novels) | 1.79 |
+
+The untrained model already beats the plain file, and that gain belongs to
+the tokenizer: one token covers 2.79 bytes on average, and choosing among
+1156 tokens costs $\log_2 1156 \approx 10.2$ bits where 2.79 plain bytes cost
+22.3.
+
+At 1.79 bits per byte, the two validation books would shrink from 724 kB to
+about 162 kB, not counting the model itself. The floor is not 0: text is
+never fully predictable, and on average no model can beat the true
+uncertainty of the language. The number also only counts on text the model
+has not seen. A model that had memorised its training text would need almost
+no bits for it, and would have learned nothing about German.
+
 The unit is comparable, but the texts may still differ in difficulty. A
 lower value on novels than on news can mean a better model or easier text.
 
