@@ -53,7 +53,8 @@ chapter [4](autograd.md) uses nothing from the chapters before it.
 bigram model as a baseline, but the argument stands alone.
 
 **Data only** if the model is clear and the question is what to train it on:
-chapter [11](data.md) covers held-out text and bits per byte, and
+chapter [11](data.md) covers held-out text and
+[bits per byte](bits-per-byte.md), and
 [E6](experiments.md#e6-news-against-novels) shows them in use.
 
 ## API documentation

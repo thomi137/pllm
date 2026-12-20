@@ -28,7 +28,8 @@ only the standard library; `--transparent` drops the white background.
   different weights (see [measuring](measuring.md)). The *noise* of a
   configuration is $|a - b|$ between its two runs; a difference between
   configurations counts only when it is more than twice the noise.
-- Losses are val losses in nats per token unless marked as bits per byte.
+- Losses are val losses in nats per token unless marked as
+  [bits per byte](bits-per-byte.md).
 - The runs were made three at a time on one 16-thread laptop CPU. Losses are
   unaffected by that; the seconds per step in the logs are not comparable
   with the 2.19 s/step of [measuring](measuring.md) and are not used here.

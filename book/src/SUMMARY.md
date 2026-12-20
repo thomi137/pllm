@@ -25,6 +25,7 @@
 # Data and experiments
 
 - [Data: what the model learns from](data.md)
+- [Bits per byte](bits-per-byte.md)
 - [Running it: the command line](cli.md)
 - [Experiments](experiments.md)
 

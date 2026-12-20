@@ -77,7 +77,7 @@ the ablation from that chapter: a bigram factorised through $C$ dimensions.
 
 While it runs, a progress bar shows the step and the time per step. At every
 evaluation it prints the training and validation loss, and the validation
-loss once more in [bits per byte](data.md#bits-per-byte):
+loss once more in [bits per byte](bits-per-byte.md):
 
 ```text
 step     0  train ...  val ...  (... bits/byte)

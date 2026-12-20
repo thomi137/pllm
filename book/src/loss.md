@@ -163,4 +163,5 @@ sizes is misleading.
 
 Two questions are left open here, because they are about the text and not
 about the loss: which part of a corpus to hold out, and how to compare
-losses from two different corpora. [Data](data.md) answers both.
+losses from two different corpora. [Data](data.md) answers the first,
+[Bits per byte](bits-per-byte.md) the second.
