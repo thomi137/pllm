@@ -2,6 +2,11 @@
 <link rel="preconnect" href="https://gstatic.com" crossorigin>
 <link href="https://googleapis.com" rel="stylesheet">
 
+<!-- GoatCounter: cookie-less, no personal data -- see index.hbs for the
+     one-time notice shown alongside it (not a consent gate, see there). -->
+<script data-goatcounter="https://thomi137.goatcounter.com/count"
+        async src="//gc.zgo.at/count.js"></script>
+
 <!--
   Social preview card (og:*, twitter:*) for link unfurls on Slack, X,
   LinkedIn, WhatsApp etc. -- they all read the Open Graph tags; X/Twitter
@@ -65,6 +70,38 @@
   }
   .content .copyright p {
       margin: 0.2em 0;
+  }
+
+  /* One-time analytics notice (index.hbs); not a consent gate, see there. */
+  #analytics-notice {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 1002;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 0.8em;
+      padding: 0.6em 1em;
+      font-size: 0.85em;
+      background-color: var(--theme-popup-bg);
+      border-top: 1px solid var(--theme-popup-border);
+      color: var(--fg);
+  }
+  #analytics-notice[hidden] {
+      display: none;
+  }
+  #analytics-notice-dismiss {
+      flex: none;
+      padding: 0.3em 0.9em;
+      border: 1px solid var(--theme-popup-border);
+      border-radius: 4px;
+      background: none;
+      color: var(--links);
+      cursor: pointer;
+      font-size: 1em;
   }
 
   /* Every figure exists twice (pllm-plot draws a light and a dark palette,
