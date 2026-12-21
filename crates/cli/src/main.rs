@@ -215,10 +215,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn tokenize(corpus: &Path, merges: u32, out: &Path) -> Result<(), Box<dyn Error>> {
     let raw = read(corpus)?;
-    let spinner = ProgressBar::new_spinner().with_message(format!("learning {merges} merges"));
-    spinner.enable_steady_tick(std::time::Duration::from_millis(120));
-    let bpe = Bpe::from_corpus(&raw, merges, false);
-    spinner.finish_and_clear();
+    let bar = ProgressBar::new(merges as u64).with_style(ProgressStyle::with_template(
+        "{bar:40} {pos}/{len} merges eta {eta}",
+    )?);
+    let bpe =
+        Bpe::from_corpus_with_progress(&raw, merges, false, |done| bar.set_position(done as u64));
+    bar.finish_and_clear();
 
     if let Some(dir) = out.parent() {
         fs::create_dir_all(dir)?;
