@@ -42,6 +42,22 @@ impl Bpe {
     /// few MB of corpus and a few hundred merges, but run it in a release
     /// build.
     pub fn train(&mut self, corpus: &str, num_merges: u32, verbose: bool) {
+        self.train_with_progress(corpus, num_merges, verbose, |_| {});
+    }
+
+    /// Like [`train`](Self::train), but calls `on_merge(done)` after every
+    /// learned merge, `done` counting from 1. The tokenizer stays pure std:
+    /// a caller that wants a progress bar draws it inside the closure.
+    ///
+    /// `done` can stop short of `num_merges`: training ends early once no
+    /// pair occurs twice.
+    pub fn train_with_progress(
+        &mut self,
+        corpus: &str,
+        num_merges: u32,
+        verbose: bool,
+        mut on_merge: impl FnMut(u32),
+    ) {
         // One byte sequence per chunk, never one for the whole corpus. Pairs
         // are only ever counted and merged inside a chunk, so no token can
         // grow across a word boundary.
@@ -88,6 +104,7 @@ impl Bpe {
             self.vocab.insert(new_id, bytes);
             self.ranks.insert(pair, i);
             self.merges.push(pair);
+            on_merge(i + 1);
         }
     }
 
@@ -210,8 +227,19 @@ impl Bpe {
     /// merge table and every model trained on it must see the same text
     /// (see `clean`). `model::load_corpus` does the same on its side.
     pub fn from_corpus(raw: &str, num_merges: u32, verbose: bool) -> Self {
+        Self::from_corpus_with_progress(raw, num_merges, verbose, |_| {})
+    }
+
+    /// [`from_corpus`](Self::from_corpus) with the progress callback of
+    /// [`train_with_progress`](Self::train_with_progress).
+    pub fn from_corpus_with_progress(
+        raw: &str,
+        num_merges: u32,
+        verbose: bool,
+        on_merge: impl FnMut(u32),
+    ) -> Self {
         let mut bpe = Bpe::new();
-        bpe.train(&clean(raw), num_merges, verbose);
+        bpe.train_with_progress(&clean(raw), num_merges, verbose, on_merge);
         bpe
     }
 
@@ -623,5 +651,26 @@ mod tests {
         let mut via_raw = Bpe::new();
         via_raw.train(&raw, 15, false);
         assert_ne!(via_corpus.to_string_repr(), via_raw.to_string_repr());
+    }
+
+    #[test]
+    fn progress_counts_every_learned_merge() {
+        let corpus = "der Hund und die Katze und der Vogel ".repeat(50);
+        let mut seen = Vec::new();
+        let mut bpe = Bpe::new();
+        bpe.train_with_progress(&corpus, 20, false, |done| seen.push(done));
+        assert_eq!(seen, (1..=20).collect::<Vec<u32>>());
+        assert_eq!(bpe.vocab_size(), 256 + 20);
+    }
+
+    #[test]
+    fn progress_stops_where_training_stops() {
+        // "ab ab ab": after "ab" and " ab" nothing occurs twice any more, so
+        // training ends long before 100 merges and so must the callback.
+        let mut calls = 0;
+        let mut bpe = Bpe::new();
+        bpe.train_with_progress("ab ab ab", 100, false, |_| calls += 1);
+        assert!(calls < 100);
+        assert_eq!(calls as usize, bpe.vocab_size() - 256);
     }
 }
