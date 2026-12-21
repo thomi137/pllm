@@ -18,7 +18,6 @@ publish = false
 [workspace.dependencies]
 candle-core = "0.10"
 candle-nn = "0.10"
-ndarray = "0.16"
 clap = { version = "4.5", features = ["derive"] }
 indicatif = "0.17"
 
