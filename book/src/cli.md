@@ -56,6 +56,7 @@ pllm train <corpus> [--val-file <text>] [--merges-file out/bpe-de.txt] [--out ck
            [--steps 1500] [--lr 1e-3] [--warmup 0] [--eval-every 250]
            [--batch 32] [--seed 1234]
            [--block 64] [--n-embd 256] [--n-head 4] [--n-layer 4] [--dropout 0]
+           [--ngram N]
 ```
 
 The flags fall into two groups, and the split matters.
@@ -221,6 +222,31 @@ generator that cannot be seeded. Such a run is not reproducible even
 without stopping, so it cannot be resumed exactly either. The default
 dropout is 0.
 
+### Counting an n-gram model instead
+
+```sh
+pllm train data/train.txt --val-file data/val.txt \
+     --merges-file data/bpe-de.txt --ngram 3 --out out/ngram-3
+```
+
+`--ngram N` replaces the transformer by the counted model of
+[n-grams](ngram.md). There is nothing to train, so there are no steps, no
+learning rate and nothing to resume; those flags are refused together with
+it. The text, the merge table, the validation file, `--batch`, `--seed` and
+`--block` mean what they mean for the transformer. The last three decide the
+evaluation windows, so the two kinds of model are measured on the same
+contexts.
+
+It prints how many different k-grams each order holds and its discount,
+then one line of losses, and writes a single checkpoint into `--out` itself:
+
+```text
+out/ngram-3/
+  config.txt           "pllm ngram v1": V, n and the losses
+  counts.safetensors   every 3-gram and how often it occurred
+  merges.txt           the merge table
+```
+
 ## `generate`: from a checkpoint to text
 
 ```sh
@@ -234,8 +260,10 @@ and samples `--tokens` new tokens, as in [Generation: sampling](sampling.md).
 greedy decoding: always the most probable token. `--top-k` and `--top-p`
 are the two truncations from that chapter.
 
-There are no architecture flags here, on purpose. The shapes come from
-`config.txt`. A `--n-embd` flag could only ever agree with the file or
+There are no architecture flags here, on purpose. The kind of model and
+its shapes come from `config.txt`: its first line says whether the
+directory holds a transformer or an n-gram model, and `generate` loads
+either. A `--n-embd` flag could only ever agree with the file or
 break the load.
 
 The same checkpoint, prompt and seed always give the same text, character
@@ -250,7 +278,8 @@ continue from. A negative temperature is an error too.
 
 ## What the command line does not do
 
-- **No bigram.** The command line trains the transformer only. The bigram
+- **No bigram.** The command line trains the transformer and counts n-gram
+  models; `--ngram 2` is the counted bigram. The learned bigram of M3
   remains a runnable example in the `model` crate (`train_bigram`).
 - **No Ctrl-C handler.** An interrupt ends the process at once; the steps
   since the last evaluation are lost and repeated by `--resume`.

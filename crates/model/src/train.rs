@@ -115,7 +115,7 @@ impl TrainState {
 /// following steps see: changing `eval_every`, or extending a finished run
 /// (whose last step was an extra evaluation), would change the training
 /// trajectory. Derived from seed and step, it needs no saved state.
-fn eval_rng(settings: &TrainSettings, step: usize) -> Rng {
+pub(crate) fn eval_rng(settings: &TrainSettings, step: usize) -> Rng {
     // Odd multiplier: distinct steps give distinct seeds.
     Rng::new(settings.seed ^ (step as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }

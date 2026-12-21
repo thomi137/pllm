@@ -10,7 +10,7 @@ This repo separates four layers. Respect the boundaries — put changes in the r
 |------|-------|--------|
 | [context/intent.md](context/intent.md) | The *why* and *what*: purpose, success criteria, non-goals, milestones, constraints | Exists — **source of truth for scope** |
 | [context/design.md](context/design.md) | The *how*: design decisions and their rationale | Exists |
-| [context/plan.md](context/plan.md) | The ordered work queue, milestone by milestone | Exists — M1 to M6 done |
+| [context/plan.md](context/plan.md) | The ordered work queue, milestone by milestone | Exists — M1 to M7 done, M8 next |
 | `CLAUDE.md` (this file) | Agent operating rules | — |
 
 **Read [context/intent.md](context/intent.md) in full before proposing work, adding a dependency, or starting a milestone.** If code and intent.md disagree, intent.md wins — or intent.md gets updated first, deliberately. The rules below are the subset that must apply on every turn without re-reading it.
@@ -32,7 +32,7 @@ Single user (the author, learning). No backwards-compatibility obligations, no e
 - **Name tensor dimensions in comments (`[B, T, C]`) at every shape change.** Where a maths step is non-obvious, comment the *shape* and the *why*, never the *what*.
 - **No hidden magic.** Prefer an explicit loop over a clever iterator chain when the loop shows the maths more plainly.
 - **Flag disagreement** with intent.md rather than silently working around it.
-- **Do not scaffold non-goals.** See intent.md §3 — no web UI/server/API, no pretrained weights, no fine-tuning/RLHF/quantization/LoRA, no distributed training, no deployment or telemetry, no premature optimisation. These are listed because they are the tempting "helpful additions"; adding one is a regression.
+- **Do not scaffold non-goals.** See intent.md section 3 — no web UI/server/API, no pretrained weights, no fine-tuning/RLHF/quantization/LoRA, no distributed training, no deployment or telemetry, no premature optimisation. These are listed because they are the tempting "helpful additions"; adding one is a regression.
 - Milestones are sequential and each is independently runnable. Do not start the next before the previous passes its tests.
 
 ## Architecture
@@ -47,7 +47,9 @@ crates/cli         clap, indicatif — thin orchestration over the above
 crates/plot        no dependencies at all — pure std; the book's SVG figures from book/src/data/
 ```
 
-All code is Rust, tooling included: no Node or Python scripts in the repo.
+All code is Rust, tooling included: no Node scripts. The one exception
+(intent.md section 6): data-preparation scripts that have nothing to do with the
+model itself, such as fetching a corpus, may be Python (`corpus/`).
 
 Two rules that shape where code goes:
 
@@ -77,11 +79,11 @@ cargo fmt
 cargo mutants                   # .gitignore anticipates mutation testing; not yet wired into CI
 ```
 
-Intent.md §3 scopes CI to `cargo test` and `cargo clippy`, but the current
+Intent.md section 3 scopes CI to `cargo test` and `cargo clippy`, but the current
 [.github/workflows/rust.yml](.github/workflows/rust.yml) only runs `build` and
 `test` — clippy isn't wired in yet. Treat intent.md as the target, not the
 current CI file, until someone updates one or the other.
 
 ## Open questions
 
-All three intent.md §9 questions are settled: the corpus is German, `autograd` stays as documentation, positional encoding is learned (design.md D2). New open questions go in intent.md §9 — do not settle them unilaterally.
+The first three intent.md section 9 questions are settled: the corpus is German, `autograd` stays as documentation, positional encoding is learned (design.md D2). Learning-rate decay is open. New open questions go in intent.md section 9 — do not settle them unilaterally.

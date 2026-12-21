@@ -55,6 +55,17 @@
 - Press & Wolf (2016), *Using the Output Embedding to
   Improve Language Models*,
   [arXiv:1608.05859][press2016] — weight tying
+- Kneser & Ney (1995), *Improved Backing-off for M-gram Language
+  Modeling*, ICASSP, [doi:10.1109/ICASSP.1995.479394][kneser1995] —
+  continuation counts for the lower orders
+- Chen & Goodman (1999), *An Empirical Study of Smoothing Techniques for
+  Language Modeling*, Computer Speech & Language 13,
+  [doi:10.1006/csla.1999.0128][chen1999] — the comparison that made
+  interpolated Kneser-Ney the standard for n-gram models
+- Goodman (2001), *A Bit of Progress in Language Modeling*,
+  [arXiv:cs/0108005][goodman2001] — section 2 gives interpolated
+  Kneser-Ney with the uniform floor exactly as [n-grams](ngram.md) uses
+  it; the place to start reading, and free
 
 ## Theory
 

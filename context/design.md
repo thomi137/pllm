@@ -470,3 +470,63 @@ They are left as they are; the difference is far below the evaluation noise.
 `train-state` went to v2 so that an old run is refused rather than resumed
 off by one. The examples `train_bigram` and `overfit_batch` have loops of
 their own and keep the old counting.
+
+---
+
+## D15 — The n-gram model: counted, Kneser-Ney, its own checkpoint kind
+
+**Decided:** 2026-12-21, M8.
+
+**Decision.** `model::ngram::Ngram` counts every n-gram of the training text
+and smooths with interpolated Kneser-Ney, one discount per order,
+D = n1 / (n1 + 2·n2). It implements `LanguageModel`: `forward` returns ln P,
+so the shared cross-entropy, `estimate_loss` and `generate` work unchanged.
+`pllm train --ngram N` counts instead of training, measures train and val
+loss with the same evaluation batches a transformer gets at step 0, and
+writes one checkpoint to `OUT`:
+
+```text
+config.txt          "pllm ngram v1": vocab_size, order, train_loss, val_loss
+counts.safetensors  ngrams [N, n] u32, counts [N] u32
+merges.txt          the merge table
+```
+
+`checkpoint::load_any` reads the header of `config.txt` and returns an
+`AnyModel`, transformer or n-gram. It is the one place that tells the kinds
+apart; `generate` only sees the `LanguageModel` contract.
+
+**Why Kneser-Ney.** It gives proper probabilities (every distribution sums
+to 1, nothing is 0), so the val loss is honest and comparable with the
+transformer's. It is the standard (Chen & Goodman 1999). Add-one smoothing
+is simpler and far worse; "stupid backoff" is not a probability at all, and
+its cross-entropy would mean nothing. Interpolated rather than backoff:
+every order contributes, which is also what makes the recursion short.
+Plain rather than modified KN (three discounts per order): one discount is
+enough to show the idea, and the difference is small (Goodman 2001).
+
+**Why only the top-order counts are stored.** Everything else is derived on
+load: continuation counts of order k are the number of distinct
+k+1-grams that end in each k-gram, and the discounts come from the counts.
+The checkpoint is the data, the model is arithmetic on it.
+
+**Keys.** A k-gram is one `u64`, its tokens as digits in base V. Context,
+last token and the k-gram without its oldest token are then a division, a
+remainder and a remainder. V^n must fit into 64 bits: n ≤ 6 at V = 1156.
+Checked, not assumed.
+
+**Contexts at the start of a window.** The n-gram model is evaluated on
+the same [B, T] windows as the transformer, and position t only sees the
+tokens of its window up to t. For t < n − 2 the context is shorter than
+n − 1 tokens, and the highest order with enough context answers. At T = 64
+this touches at most 4 of 64 positions for n = 5; it is the same handicap
+the transformer has.
+
+**The CLI branches once.** `pllm train` calls `NgramRun::count` instead of
+`Run::start`, as it already calls `Run::resume` instead of `Run::start`.
+Choosing which function to call is not a decision worth testing; what each
+kind is, how it is measured and how it is saved is below the CLI.
+
+**Not done.** n-gram corpora at the scale where pruning, sorted arrays or
+tries matter; `--resume` (there is nothing to resume); seeded evaluation
+beyond what `train` already does. The 5-gram model of the novels counts in
+under 2 s and takes about 0.6 GB.

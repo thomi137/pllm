@@ -27,7 +27,11 @@ cost the same bits per byte
 M8 (n-grams) were added to intent.md the same day. M7, 2026-12-17: our own
 AdamW (bit-identical to candle's), `pllm train --resume`, and a stopped
 and resumed run that ends on exactly the weights of one that never stopped
-([history/m7-resume.md](history/m7-resume.md)). Next up is M8.
+([history/m7-resume.md](history/m7-resume.md)). Between M7 and M8,
+2026-12-20: a second corpus, 21 German novels with two books held out as a
+separate val file, bits per byte in every training log, and E6 comparing
+news with novels ([history/m7-5-novels.md](history/m7-5-novels.md)). Next
+up is M8, on the novels.
 
 ---
 
@@ -346,15 +350,24 @@ optimiser for its first few hundred steps.
 **Goal:** The counting baseline between the bigram and the transformer, and
 a CLI that can train and load more than one kind of model.
 
+**Corpus:** the novels (`data/train.txt`, val `data/val.txt`, merges
+`data/bpe-de.txt`), the author's choice: they are the books the author
+wants the model to learn from. The transformer runs to compare against are
+the ones of E6.
+
 ### Definition of done
 
-- [ ] A counting n-gram model (no gradient descent) with smoothing, behind
-      the `LanguageModel` trait, so loss, estimate and sampler stay shared
-- [ ] The model kind is chosen at `pllm train` and written into the
+- [x] A counting n-gram model (no gradient descent) with interpolated
+      Kneser-Ney smoothing, behind the `LanguageModel` trait, so loss,
+      estimate and sampler stay shared
+- [x] The smoothing is explained in the book, with Kneser & Ney (1995),
+      Chen & Goodman (1999) and Goodman (2001) in the references
+- [x] The model kind is chosen at `pllm train` and written into the
       checkpoint; `generate` reads it from there, never from a flag
-- [ ] The choice between kinds is made in one place below the CLI — a glue
+- [x] The choice between kinds is made in one place below the CLI — a glue
       layer, if the CLI would otherwise start branching on the kind
-- [ ] Val loss for n = 2, 3, 4, 5 against the transformer, in the book
+- [ ] Val loss for n = 2, 3, 4, 5 on the novels, in nats per token and bits
+      per byte, against the transformer of E6, in the book
 
 ### What you will observe
 

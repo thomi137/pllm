@@ -16,8 +16,9 @@
 - [Loss, softmax and what the numbers mean](loss.md)
 - [Optimization: SGD and AdamW](optimizer.md)
 
-# The transformer
+# Longer context: counting, then attention
 
+- [Counting: n-gram models](ngram.md)
 - [The transformer](transformer.md)
 - [The transformer on real data](measuring.md)
 - [Generation: sampling](sampling.md)

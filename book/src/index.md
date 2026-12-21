@@ -19,10 +19,11 @@ otherwise, that run used 11 MB of German news and a vocabulary of 1156 tokens.
 - **Learning, with the simplest model**: gradients, loss and optimizer,
   worked out on a bigram model so simple that counting would give the same
   answer.
-- **The transformer**: the mechanism, what it does on real text, and how it
-  writes.
+- **Longer context: counting, then attention**: n-gram models and where
+  counting stops, then the transformer: the mechanism, what it does on real
+  text, and how it writes.
 - **Data and experiments**: which text to train on and how to judge the
-  result, the commands to run it, and six measured questions.
+  result, the commands to run it, and seven measured questions.
 - **Perspective**: what would change at a larger scale, and what would not.
 
 ## What this is not
@@ -49,11 +50,11 @@ chapters [2](tokenizer.md) and [3](embedding.md) are self-contained.
 chapter [4](autograd.md) uses nothing from the chapters before it.
 
 **Transformer only** if the mechanism of attention is the goal: read
-[Notation](notation.md), then [8](transformer.md). It refers back to the
+[Notation](notation.md), then [9](transformer.md). It refers back to the
 bigram model as a baseline, but the argument stands alone.
 
 **Data only** if the model is clear and the question is what to train it on:
-chapter [11](data.md) covers held-out text and
+chapter [12](data.md) covers held-out text and
 [bits per byte](bits-per-byte.md), and
 [E6](experiments.md#e6-news-against-novels) shows them in use.
 

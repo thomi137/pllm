@@ -9,6 +9,7 @@
 //!   pllm train data/corpus.txt --merges-file out/bpe-de.txt --out ckpt
 //!   pllm train data/train.txt --val-file data/val.txt --out ckpt
 //!   pllm train data/corpus.txt --resume ckpt/last --steps 3000
+//!   pllm train data/train.txt --val-file data/val.txt --ngram 3 --out out/ngram-3
 //!   pllm generate --checkpoint ckpt/best --prompt "Der"
 
 use std::error::Error;
@@ -19,8 +20,8 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use pllm_model::{
-    Arch, Checkpointer, Device, Run, RunLog, Sampling, TrainSettings, checkpoint, generate_text,
-    metrics::bits_per_byte, train,
+    Arch, Checkpointer, Device, NgramRun, Run, RunLog, Sampling, TrainSettings, generate_text,
+    load_any, metrics::bits_per_byte, train,
 };
 use pllm_tokenizer::{Bpe, clean};
 
@@ -45,12 +46,14 @@ enum Command {
         #[arg(long, default_value = "out/bpe-de.txt")]
         out: PathBuf,
     },
-    /// Train the transformer, writing checkpoints as it goes.
+    /// Train the transformer, writing checkpoints as it goes, or count an
+    /// n-gram model with --ngram.
     ///
     /// Writes OUT/last at every evaluation and OUT/best at every new
     /// val minimum, each with the run's state, so either can be resumed
     /// with --resume. There is no Ctrl-C handler: an interrupt loses at
-    /// most the steps since the last evaluation.
+    /// most the steps since the last evaluation. With --ngram there are no
+    /// steps: the model is counted once and written to OUT itself.
     Train {
         /// Text file to train on. With --resume, it must be the corpus the
         /// run was trained on (checked by hash).
@@ -67,6 +70,14 @@ enum Command {
             "block", "n_embd", "n_head", "n_layer", "dropout",
         ])]
         resume: Option<PathBuf>,
+        /// Count an n-gram model of this order (n tokens: n − 1 of context
+        /// and the next) instead of training the transformer. Kneser-Ney
+        /// smoothed; evaluated on windows of --block tokens.
+        #[arg(long, conflicts_with_all = [
+            "resume", "log", "steps", "lr", "warmup", "eval_every",
+            "n_embd", "n_head", "n_layer", "dropout",
+        ])]
+        ngram: Option<usize>,
         /// Merge table from `pllm tokenize`.
         #[arg(long, default_value = "out/bpe-de.txt")]
         merges_file: PathBuf,
@@ -142,6 +153,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             corpus,
             val_file,
             resume,
+            ngram,
             merges_file,
             out,
             log,
@@ -159,6 +171,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => {
             let device = Device::Cpu;
             let val_file = val_file.as_deref();
+            if let Some(order) = ngram {
+                let settings = TrainSettings {
+                    batch,
+                    seed,
+                    ..TrainSettings::default()
+                };
+                let spinner = ProgressBar::new_spinner()
+                    .with_message(format!("counting {order}-grams, then measuring"));
+                spinner.enable_steady_tick(std::time::Duration::from_millis(120));
+                let run = NgramRun::count(
+                    &corpus,
+                    val_file,
+                    &merges_file,
+                    order,
+                    block,
+                    &settings,
+                    &device,
+                )?;
+                spinner.finish_and_clear();
+                return report_ngram(&run, &out);
+            }
             let run = match resume {
                 Some(ckpt_dir) => Run::resume(&corpus, val_file, &ckpt_dir, steps, &device)?,
                 None => {
@@ -198,15 +231,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                 top_p,
             };
             let device = Device::Cpu;
-            let ckpt = checkpoint::load(&checkpoint, &device)?;
-            let m = ckpt.meta;
-            eprintln!(
-                "{}: step {}, val {:.4}",
-                checkpoint.display(),
-                m.step,
-                m.losses.val
-            );
-            let text = generate_text(&ckpt, &prompt, tokens, &sampling, seed, &device)?;
+            let loaded = load_any(&checkpoint, &device)?;
+            eprintln!("{}: {}", checkpoint.display(), loaded.describe());
+            let text = generate_text(
+                &loaded.model,
+                &loaded.bpe,
+                &prompt,
+                tokens,
+                &sampling,
+                seed,
+                &device,
+            )?;
             println!("{text}");
             Ok(())
         }
@@ -232,6 +267,34 @@ fn tokenize(corpus: &Path, merges: u32, out: &Path) -> Result<(), Box<dyn Error>
     for (id, text) in bpe.longest_tokens(10) {
         println!("  {id:>6}  {text:?}");
     }
+    Ok(())
+}
+
+fn report_ngram(run: &NgramRun, out: &Path) -> Result<(), Box<dyn Error>> {
+    let m = &run.model;
+    let l = run.losses;
+    println!(
+        "{}-gram model, V = {}, {} train / {} val tokens",
+        m.order(),
+        m.vocab_size(),
+        run.data.train.len(),
+        run.data.val.len()
+    );
+    for k in 1..=m.order() {
+        println!(
+            "  order {k}: {:>9} different {k}-grams, discount {:.3}",
+            m.distinct(k),
+            m.discount(k)
+        );
+    }
+    println!(
+        "train {:.4}  val {:.4}  ({:.3} bits/byte)",
+        l.train,
+        l.val,
+        bits_per_byte(l.val, run.data.val.len(), run.val_bytes())
+    );
+    run.save(out)?;
+    println!("checkpoint: {}", out.display());
     Ok(())
 }
 

@@ -76,3 +76,9 @@
 [opus]: https://opus.nlpl.eu/
 
 [gutenberg]: https://www.gutenberg.org/
+
+[kneser1995]: https://doi.org/10.1109/ICASSP.1995.479394
+
+[chen1999]: https://doi.org/10.1006/csla.1999.0128
+
+[goodman2001]: https://arxiv.org/abs/cs/0108005

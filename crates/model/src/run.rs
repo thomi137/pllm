@@ -1,6 +1,7 @@
 //! A training run, started fresh or resumed from a checkpoint: everything
 //! `train` needs, assembled in one place so `pllm train` only chooses
-//! between the two (M7).
+//! between the two (M7). And the n-gram model's counterpart, [`NgramRun`]
+//! (M8), which counts instead of training.
 
 use std::path::Path;
 
@@ -8,9 +9,11 @@ use candle_core::{Device, Result};
 use candle_nn::VarMap;
 use pllm_tokenizer::Bpe;
 
-use crate::checkpoint::load_run;
-use crate::data::{Dataset, VAL_FRACTION};
-use crate::train::{TrainSettings, TrainState};
+use crate::checkpoint::{load_run, save_ngram};
+use crate::data::{BatchShape, Dataset, Split, VAL_FRACTION};
+use crate::lm::estimate_loss;
+use crate::ngram::Ngram;
+use crate::train::{Losses, TrainSettings, TrainState, eval_rng};
 use crate::transformer::{Config, Gpt};
 use crate::{encode_file, load_corpus, new_gpt};
 
@@ -160,6 +163,61 @@ impl Run {
     }
 }
 
+/// An n-gram model counted from a corpus, and its losses.
+pub struct NgramRun {
+    pub model: Ngram,
+    pub bpe: Bpe,
+    pub data: Dataset,
+    pub losses: Losses,
+}
+
+impl NgramRun {
+    /// Counts the n-grams of the training text, then measures train and val
+    /// loss exactly as `train` measures a transformer at step 0: the same
+    /// `estimate_loss`, the same evaluation batches (same seed, step 0),
+    /// windows of `block` tokens. Inside a window, position t is predicted
+    /// from tokens up to t, so both models see the same contexts, cut to
+    /// n − 1 tokens for the n-gram.
+    pub fn count(
+        corpus: &Path,
+        val_file: Option<&Path>,
+        merges_file: &Path,
+        order: usize,
+        block: usize,
+        settings: &TrainSettings,
+        device: &Device,
+    ) -> Result<NgramRun> {
+        let (tokens, bpe) = load_corpus(corpus, merges_file)?;
+        let data = dataset(tokens, val_file, &bpe)?;
+        let model = Ngram::count(&data.train, bpe.vocab_size(), order)?;
+
+        let shape = BatchShape {
+            batch: settings.batch,
+            block,
+        }; // [B, T]
+        let n = settings.eval_batches;
+        let mut rng = eval_rng(settings, 0);
+        let train = estimate_loss(&model, &data, Split::Train, n, shape, &mut rng, device)?;
+        let val = estimate_loss(&model, &data, Split::Val, n, shape, &mut rng, device)?;
+        Ok(NgramRun {
+            model,
+            bpe,
+            data,
+            losses: Losses { train, val },
+        })
+    }
+
+    /// Writes the model as a checkpoint of its own kind (D15).
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        save_ngram(dir, &self.model, &self.bpe, &self.losses)
+    }
+
+    /// Bytes of validation text, as [`Run::val_bytes`].
+    pub fn val_bytes(&self) -> usize {
+        self.bpe.byte_len(&self.data.val)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +361,33 @@ mod tests {
         assert!(Run::resume(&corpus, None, &last, None, &Device::Cpu).is_err());
         assert!(Run::resume(&corpus, None, &last, Some(6), &Device::Cpu).is_err());
         assert!(Run::resume(&corpus, None, &last, Some(7), &Device::Cpu).is_ok());
+    }
+
+    #[test]
+    fn an_ngram_run_counts_the_training_text_only() {
+        let dir = scratch("ngram_run");
+        let (corpus, val) = (dir.join("train.txt"), dir.join("val.txt"));
+        fs::write(&corpus, "der Hund und die Katze\n".repeat(20)).unwrap();
+        fs::write(&val, "ein ganz anderes Buch\n".repeat(5)).unwrap();
+        let merges = dir.join("merges.txt");
+        fs::write(&merges, Bpe::new().to_string_repr()).unwrap();
+        let settings = TrainSettings {
+            eval_batches: 2,
+            batch: 2,
+            ..TrainSettings::default()
+        };
+
+        let run =
+            NgramRun::count(&corpus, Some(&val), &merges, 3, 8, &settings, &Device::Cpu).unwrap();
+        let expected = Ngram::count(&run.data.train, 256, 3).unwrap();
+        assert_eq!(run.model.to_rows(), expected.to_rows());
+        // The repeated training sentence is easy, the unseen book is not.
+        assert!(run.losses.train < 0.5, "{:?}", run.losses);
+        assert!(run.losses.val > run.losses.train + 1.0, "{:?}", run.losses);
+
+        let out = dir.join("ckpt");
+        run.save(&out).unwrap();
+        let loaded = crate::checkpoint::load_any(&out, &Device::Cpu).unwrap();
+        assert_eq!(loaded.losses, run.losses);
     }
 }

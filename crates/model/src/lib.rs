@@ -1,13 +1,15 @@
 //! Tensors, training loop, and the models that run in it.
 //!
 //! M3 is the bigram: the loop matters, the model does not. M4 replaces the
-//! model and keeps the loop.
+//! model and keeps the loop. M8 adds a model without a loop: the n-gram
+//! counts instead of training, and is measured by the same code.
 
 pub mod bigram;
 pub mod checkpoint;
 pub mod data;
 pub mod lm;
 pub mod metrics;
+pub mod ngram;
 pub mod optim;
 pub mod run;
 pub mod sampling;
@@ -17,10 +19,11 @@ pub mod transformer;
 pub use bigram::BigramModel;
 pub use candle_core::Device;
 pub use candle_nn::VarMap;
-pub use checkpoint::{Checkpoint, Checkpointer, generate_text};
+pub use checkpoint::{AnyModel, Checkpoint, Checkpointer, Loaded, generate_text, load_any};
 pub use data::{Dataset, Rng, Split, VAL_FRACTION};
 pub use lm::{LanguageModel, Mode, estimate_loss};
-pub use run::{Arch, Run};
+pub use ngram::Ngram;
+pub use run::{Arch, NgramRun, Run};
 pub use sampling::Sampling;
 pub use train::{Losses, RunLog, StepReport, TrainSettings, TrainState, train};
 pub use transformer::{Config, Gpt};

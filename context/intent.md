@@ -113,7 +113,7 @@ is recorded in `design.md`. Do not revisit it here.
   is assumed wrong.
 - When a maths step is non-obvious, add a comment explaining the *shape* and the
   *why*, not the *what*.
-- Do not add dependencies not listed in §6 without asking first.
+- Do not add dependencies not listed in section 6 without asking first.
 - Flag disagreement with anything in this file rather than silently working
   around it.
 
@@ -123,13 +123,22 @@ is recorded in `design.md`. Do not revisit it here.
   (Leipzig), 11 MB, in `data/`. Measured at 2.35 bytes/token with 500 merges.
   The English comparison ran in M6 (book, *Experiments*, E4): at four blocks
   both languages cost the same bits per byte. The project's corpus stays
-  German.
+  German. Since 2026-12-19 there is a second German corpus, 21 novels and
+  novellas from Project Gutenberg (two of them held out for validation);
+  M8 is measured on it.
 - ~~Positional encoding: learned or sinusoidal?~~ **Settled 2026-12-09:
   learned**, as in GPT-2. Rationale in [design.md](design.md) (D2);
   sinusoidal stays a candidate M6 experiment.
 - ~~Does M2 stay in the repo as documentation, or get deleted after M3?~~
   **Settled 2026-09-15: it stays**, as the reference implementation of the
   chain rule. It remains a dead end — nothing depends on it.
+
+- **Learning-rate decay?** Open since 2026-12-20. The learning rate is
+  constant after warmup. The 10,000-step novels run (E6) flattened while its
+  train loss kept falling; a schedule that lowers the rate towards the end
+  might buy more. It would change `TrainSettings` and the train-state
+  format, and the runs of E1 to E6 would no longer be comparable with new
+  ones. Not decided.
 
 ## 10. Glossary
 

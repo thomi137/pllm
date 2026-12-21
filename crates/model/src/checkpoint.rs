@@ -18,6 +18,18 @@
 //!
 //! `generate` reads only the first three.
 //!
+//! An n-gram model (M8) is a checkpoint of its own kind, with no weights
+//! and no run:
+//!
+//! ```text
+//! config.txt             "pllm ngram v1": V, n and the losses measured
+//! counts.safetensors     the n-gram counts, the whole model
+//! merges.txt             as above
+//! ```
+//!
+//! The header of `config.txt` says which kind a directory holds;
+//! [`load_any`] reads it and is the one place that decides (D15).
+//!
 //! The merge table travels with the weights because a model is only
 //! meaningful with the tokenizer it was trained on: token 700 is whatever
 //! merge 444 made, and a different table makes it a different token. The
@@ -35,7 +47,8 @@ use candle_nn::{VarBuilder, VarMap};
 use pllm_tokenizer::Bpe;
 
 use crate::data::{CorpusId, Rng};
-use crate::lm::LanguageModel;
+use crate::lm::{LanguageModel, Mode};
+use crate::ngram::Ngram;
 use crate::optim::{AdamW, AdamWParams};
 use crate::sampling::Sampling;
 use crate::train::{Losses, StepReport, TrainSettings, TrainState};
@@ -49,7 +62,11 @@ const HEADER: &str = "pllm checkpoint v1";
 /// the corpus is recorded as separate train and val lengths.
 const TRAIN_HEADER: &str = "pllm train-state v2";
 
+/// First line of an n-gram checkpoint's `config.txt`.
+const NGRAM_HEADER: &str = "pllm ngram v1";
+
 const CONFIG_FILE: &str = "config.txt";
+const COUNTS_FILE: &str = "counts.safetensors";
 const WEIGHTS_FILE: &str = "weights.safetensors";
 const MERGES_FILE: &str = "merges.txt";
 const TRAIN_STATE_FILE: &str = "train_state.txt";
@@ -304,16 +321,7 @@ pub struct Checkpoint {
 pub fn load(dir: &Path, device: &Device) -> Result<Checkpoint> {
     let (cfg, meta) = config_from_text(&read(&dir.join(CONFIG_FILE))?)?;
 
-    let table = read(&dir.join(MERGES_FILE))?;
-    let bpe = Bpe::from_string_repr(&table)
-        .map_err(|e| candle_core::Error::Msg(format!("{MERGES_FILE}: {e}")))?;
-    if bpe.vocab_size() != cfg.vocab_size {
-        candle_core::bail!(
-            "{MERGES_FILE} gives vocab {}, config says {}: not the table this model was trained with",
-            bpe.vocab_size(),
-            cfg.vocab_size
-        );
-    }
+    let bpe = read_merges(dir, cfg.vocab_size)?;
 
     let mut varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, DType::F32, device);
@@ -421,13 +429,170 @@ impl<'a> Checkpointer<'a> {
     }
 }
 
+/// `config.txt` of an n-gram checkpoint.
+pub fn ngram_config_to_text(model: &Ngram, losses: &Losses) -> String {
+    let mut s = format!("{NGRAM_HEADER}\n");
+    s.push_str(&format!("vocab_size {}\n", model.vocab_size()));
+    s.push_str(&format!("order {}\n", model.order()));
+    s.push_str(&format!("train_loss {}\n", losses.train));
+    s.push_str(&format!("val_loss {}\n", losses.val));
+    s
+}
+
+/// Inverse of [`ngram_config_to_text`]: `(V, n, losses)`.
+pub fn ngram_config_from_text(text: &str) -> Result<(usize, usize, Losses)> {
+    const KEYS: [&str; 4] = ["vocab_size", "order", "train_loss", "val_loss"];
+    let v = read_keys(text, NGRAM_HEADER, &KEYS)?;
+    let losses = Losses {
+        train: parse(KEYS[2], v[2])?,
+        val: parse(KEYS[3], v[3])?,
+    };
+    Ok((parse(KEYS[0], v[0])?, parse(KEYS[1], v[1])?, losses))
+}
+
+/// Writes an n-gram model: its config, its counts and its merge table.
+///
+/// The counts are two u32 tensors, `ngrams` `[N, n]` (tokens, oldest
+/// first) and `counts` `[N]`. Everything else the model uses (lower orders,
+/// continuation counts, discounts) is derived from them on load.
+pub fn save_ngram(dir: &Path, model: &Ngram, bpe: &Bpe, losses: &Losses) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    fs::write(dir.join(CONFIG_FILE), ngram_config_to_text(model, losses))?;
+    fs::write(dir.join(MERGES_FILE), bpe.to_string_repr())?;
+    let (grams, counts) = model.to_rows();
+    let n = counts.len();
+    let tensors = std::collections::HashMap::from([
+        (
+            "ngrams".to_string(),
+            candle_core::Tensor::from_vec(grams, (n, model.order()), &Device::Cpu)?, // [N, n]
+        ),
+        (
+            "counts".to_string(),
+            candle_core::Tensor::from_vec(counts, n, &Device::Cpu)?, // [N]
+        ),
+    ]);
+    candle_core::safetensors::save(&tensors, dir.join(COUNTS_FILE))
+}
+
+/// Loads an n-gram checkpoint: the model, its merge table and its losses.
+pub fn load_ngram(dir: &Path) -> Result<(Ngram, Bpe, Losses)> {
+    let (vocab, order, losses) = ngram_config_from_text(&read(&dir.join(CONFIG_FILE))?)?;
+    let bpe = read_merges(dir, vocab)?;
+    let tensors = candle_core::safetensors::load(dir.join(COUNTS_FILE), &Device::Cpu)?;
+    let get = |name: &str| {
+        tensors
+            .get(name)
+            .ok_or_else(|| candle_core::Error::Msg(format!("{COUNTS_FILE}: no tensor {name:?}")))
+    };
+    let grams: Vec<u32> = get("ngrams")?.flatten_all()?.to_vec1()?;
+    let counts: Vec<u32> = get("counts")?.to_vec1()?;
+    Ok((
+        Ngram::from_rows(vocab, order, &grams, &counts)?,
+        bpe,
+        losses,
+    ))
+}
+
+/// The merge table of a checkpoint, checked against the vocabulary its
+/// config names.
+fn read_merges(dir: &Path, vocab: usize) -> Result<Bpe> {
+    let bpe = Bpe::from_string_repr(&read(&dir.join(MERGES_FILE))?)
+        .map_err(|e| candle_core::Error::Msg(format!("{MERGES_FILE}: {e}")))?;
+    if bpe.vocab_size() != vocab {
+        candle_core::bail!(
+            "{MERGES_FILE} gives vocab {}, config says {vocab}: not the table this model was trained with",
+            bpe.vocab_size()
+        );
+    }
+    Ok(bpe)
+}
+
+/// Any model a checkpoint can hold. `generate` needs only the
+/// [`LanguageModel`] contract, so it does not care which.
+pub enum AnyModel {
+    Transformer(Gpt),
+    Ngram(Ngram),
+}
+
+impl LanguageModel for AnyModel {
+    fn forward(&self, idx: &candle_core::Tensor, mode: Mode) -> Result<candle_core::Tensor> {
+        match self {
+            AnyModel::Transformer(m) => m.forward(idx, mode),
+            AnyModel::Ngram(m) => m.forward(idx, mode),
+        }
+    }
+
+    fn block_size(&self) -> usize {
+        match self {
+            AnyModel::Transformer(m) => m.block_size(),
+            AnyModel::Ngram(m) => m.block_size(),
+        }
+    }
+}
+
+/// A checkpoint of either kind, loaded to generate from.
+pub struct Loaded {
+    pub model: AnyModel,
+    pub bpe: Bpe,
+    /// Losses when it was saved.
+    pub losses: Losses,
+    /// Updates done, for a transformer. An n-gram model has none.
+    pub step: Option<usize>,
+}
+
+impl Loaded {
+    /// One line on what was loaded, e.g. "transformer, step 9500, val 3.4562".
+    pub fn describe(&self) -> String {
+        match (&self.model, self.step) {
+            (AnyModel::Ngram(m), _) => {
+                format!("{}-gram model, val {:.4}", m.order(), self.losses.val)
+            }
+            (AnyModel::Transformer(_), step) => format!(
+                "transformer, step {}, val {:.4}",
+                step.unwrap_or(0),
+                self.losses.val
+            ),
+        }
+    }
+}
+
+/// Loads a checkpoint of whichever kind `config.txt`'s header names.
+pub fn load_any(dir: &Path, device: &Device) -> Result<Loaded> {
+    let text = read(&dir.join(CONFIG_FILE))?;
+    match text.lines().next() {
+        Some(HEADER) => {
+            let ckpt = load(dir, device)?;
+            Ok(Loaded {
+                model: AnyModel::Transformer(ckpt.model),
+                bpe: ckpt.bpe,
+                losses: ckpt.meta.losses,
+                step: Some(ckpt.meta.step),
+            })
+        }
+        Some(NGRAM_HEADER) => {
+            let (model, bpe, losses) = load_ngram(dir)?;
+            Ok(Loaded {
+                model: AnyModel::Ngram(model),
+                bpe,
+                losses,
+                step: None,
+            })
+        }
+        other => candle_core::bail!(
+            "{}: unknown checkpoint kind {other:?}, expected {HEADER:?} or {NGRAM_HEADER:?}",
+            dir.join(CONFIG_FILE).display()
+        ),
+    }
+}
+
 /// Continues `prompt` by `new_tokens` tokens and returns the whole text.
 ///
-/// The prompt is encoded with the checkpoint's own merge table. An empty
-/// prompt is an error: there is no token to continue from. `sampling` is
-/// checked by `generate` ([`Sampling::validate`]).
+/// The prompt is encoded with the checkpoint's own merge table, `bpe`. An
+/// empty prompt is an error: there is no token to continue from. `sampling`
+/// is checked by `generate` ([`Sampling::validate`]).
 pub fn generate_text(
-    ckpt: &Checkpoint,
+    model: &impl LanguageModel,
+    bpe: &Bpe,
     prompt: &str,
     new_tokens: usize,
     sampling: &Sampling,
@@ -437,12 +602,10 @@ pub fn generate_text(
     if prompt.is_empty() {
         candle_core::bail!("the prompt is empty: there is no token to continue from");
     }
-    let ids = ckpt.bpe.encode(prompt);
+    let ids = bpe.encode(prompt);
     let mut rng = crate::data::Rng::new(seed);
-    let out = ckpt
-        .model
-        .generate(&ids, new_tokens, sampling, &mut rng, device)?;
-    Ok(ckpt.bpe.decode(&out))
+    let out = model.generate(&ids, new_tokens, sampling, &mut rng, device)?;
+    Ok(bpe.decode(&out))
 }
 
 #[cfg(test)]
@@ -556,11 +719,38 @@ mod tests {
             bpe: bpe(),
             meta: meta(),
         };
-        let x = generate_text(&fresh, "der", 30, &Sampling::default(), 7, &Device::Cpu).unwrap();
-        let y = generate_text(&ckpt, "der", 30, &Sampling::default(), 7, &Device::Cpu).unwrap();
+        let x = generate_text(
+            &fresh.model,
+            &fresh.bpe,
+            "der",
+            30,
+            &Sampling::default(),
+            7,
+            &Device::Cpu,
+        )
+        .unwrap();
+        let y = generate_text(
+            &ckpt.model,
+            &ckpt.bpe,
+            "der",
+            30,
+            &Sampling::default(),
+            7,
+            &Device::Cpu,
+        )
+        .unwrap();
         assert_eq!(x, y);
         // Not trivially equal: a different seed gives different text.
-        let z = generate_text(&ckpt, "der", 30, &Sampling::default(), 8, &Device::Cpu).unwrap();
+        let z = generate_text(
+            &ckpt.model,
+            &ckpt.bpe,
+            "der",
+            30,
+            &Sampling::default(),
+            8,
+            &Device::Cpu,
+        )
+        .unwrap();
         assert_ne!(y, z);
     }
 
@@ -808,10 +998,22 @@ mod tests {
             bpe: bpe(),
             meta: meta(),
         };
-        assert!(generate_text(&ckpt, "", 5, &Sampling::default(), 1, &Device::Cpu).is_err());
         assert!(
             generate_text(
-                &ckpt,
+                &ckpt.model,
+                &ckpt.bpe,
+                "",
+                5,
+                &Sampling::default(),
+                1,
+                &Device::Cpu
+            )
+            .is_err()
+        );
+        assert!(
+            generate_text(
+                &ckpt.model,
+                &ckpt.bpe,
                 "der",
                 5,
                 &Sampling::with_temperature(-1.0),
@@ -820,5 +1022,87 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A 3-gram model over the vocabulary of `bpe()`, on a short text.
+    fn ngram() -> Ngram {
+        let mut tokens = Vec::new();
+        for i in 0..400u32 {
+            tokens.push((i * 7 + i / 3) % 50 + 200);
+        }
+        Ngram::count(&tokens, bpe().vocab_size(), 3).unwrap()
+    }
+
+    fn losses() -> Losses {
+        Losses {
+            train: 1.25,
+            val: 2.5,
+        }
+    }
+
+    #[test]
+    fn ngram_config_text_round_trips_and_is_strict() {
+        let m = ngram();
+        let text = ngram_config_to_text(&m, &losses());
+        assert!(text.starts_with("pllm ngram v1\n"));
+        assert_eq!(
+            ngram_config_from_text(&text).unwrap(),
+            (m.vocab_size(), 3, losses())
+        );
+        for bad in [
+            text.replace("ngram v1", "ngram v2"),
+            text.replace("order 3\n", ""),
+            format!("{text}order 4\n"),
+            text.replace("order 3", "order three"),
+        ] {
+            assert!(ngram_config_from_text(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_saved_ngram_model_loads_as_the_same_model() {
+        let dir = scratch("ngram_round_trip");
+        let m = ngram();
+        save_ngram(&dir, &m, &bpe(), &losses()).unwrap();
+        let loaded = load_any(&dir, &Device::Cpu).unwrap();
+        assert_eq!(loaded.losses, losses());
+        assert_eq!(loaded.step, None);
+        assert_eq!(loaded.describe(), "3-gram model, val 2.5000");
+        let AnyModel::Ngram(back) = &loaded.model else {
+            panic!("loaded as a transformer");
+        };
+        assert_eq!(back.to_rows(), m.to_rows());
+        assert_eq!(back.probs(&[207, 214]), m.probs(&[207, 214]));
+
+        // Same text at the same seed, through the shared generate.
+        let s = Sampling::default();
+        let x = generate_text(&m, &bpe(), "der", 20, &s, 3, &Device::Cpu).unwrap();
+        let y = generate_text(&loaded.model, &loaded.bpe, "der", 20, &s, 3, &Device::Cpu).unwrap();
+        assert_eq!(x, y);
+    }
+
+    #[test]
+    fn load_any_tells_the_kinds_apart_by_the_header() {
+        let gpt_dir = scratch("any_transformer");
+        let (_, varmap) = new_model(&cfg());
+        save(&gpt_dir, &cfg(), &varmap, &bpe(), &meta()).unwrap();
+        let loaded = load_any(&gpt_dir, &Device::Cpu).unwrap();
+        assert!(matches!(loaded.model, AnyModel::Transformer(_)));
+        assert_eq!(loaded.step, Some(250));
+        assert!(loaded.describe().starts_with("transformer, step 250"));
+
+        let odd = scratch("any_unknown");
+        fs::create_dir_all(&odd).unwrap();
+        fs::write(odd.join(CONFIG_FILE), "pllm lstm v1\n").unwrap();
+        let err = load_any(&odd, &Device::Cpu).err().unwrap().to_string();
+        assert!(err.contains("unknown checkpoint kind"), "{err}");
+    }
+
+    #[test]
+    fn an_ngram_checkpoint_with_another_merge_table_is_refused() {
+        let dir = scratch("ngram_foreign_merges");
+        save_ngram(&dir, &ngram(), &bpe(), &losses()).unwrap();
+        fs::write(dir.join(MERGES_FILE), Bpe::new().to_string_repr()).unwrap();
+        assert!(load_any(&dir, &Device::Cpu).is_err());
     }
 }

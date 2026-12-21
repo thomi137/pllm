@@ -475,4 +475,39 @@ lower number can mean easier text as much as a better model. The novels are
 also validated on two books only, and Fontane and Kafka both have other
 books in the training set: the books are unseen, the authors are not.
 
+## E7. Counting against attention
+
+**Question.** How far does counting get? An n-gram model sees the last
+$n - 1$ tokens and knows only contexts it has seen verbatim. Does a longer
+context keep paying, and how far is the best count from the transformer?
+
+**Setup.** The novels of E6: train on `data/train.txt`, validate on the two
+held-out books, the same 900-merge table. The counted, Kneser-Ney smoothed
+models of [n-grams](ngram.md) for $n = 2, 3, 4, 5$, measured like the
+transformer: the same 20 batches of $32 \times 64$ windows a training run
+draws at step 0. Counting is deterministic, so there is one run per $n$
+and the only noise is the choice of windows.
+
+```sh
+for N in 2 3 4 5; do
+  pllm train data/train.txt --val-file data/val.txt \
+       --merges-file data/bpe-de.txt --ngram $N --out out/ngram-$N
+done
+```
+
+**Number.** PENDING: the four runs.
+
+| | train (nats/token) | val (nats/token) | val, bits/byte |
+|---|---|---|---|
+| $n = 2$ | PENDING | PENDING | PENDING |
+| $n = 3$ | PENDING | PENDING | PENDING |
+| $n = 4$ | PENDING | PENDING | PENDING |
+| $n = 5$ | PENDING | PENDING | PENDING |
+| transformer, 1500 steps, mean of two runs (E6) | | 3.963 | 2.051 |
+| transformer, best of 10,000 steps (E6) | | 3.456 | 1.789 |
+
+**Conclusion.** PENDING.
+
+**Caveat.** PENDING.
+
 {{#include links.md}}
