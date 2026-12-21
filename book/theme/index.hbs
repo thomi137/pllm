@@ -384,6 +384,31 @@
         </script>
         {{/if}}
 
+        <!--
+          GoatCounter sets no cookies and processes no personal data, so
+          GDPR requires no consent gate here -- this is a one-time FYI,
+          not a consent banner, and the analytics script above runs
+          regardless of whether it's dismissed. Dismissal is remembered
+          in localStorage so it shows once per browser, not once per page.
+        -->
+        <div id="analytics-notice" hidden>
+            <span>This site uses <a href="https://www.goatcounter.com/">GoatCounter</a> for analytics: no cookies, no personal data.</span>
+            <button type="button" id="analytics-notice-dismiss">Got it</button>
+        </div>
+        <script>
+            (function () {
+                var KEY = "pllm-analytics-notice-dismissed";
+                var notice = document.getElementById("analytics-notice");
+                if (!localStorage.getItem(KEY)) {
+                    notice.hidden = false;
+                }
+                document.getElementById("analytics-notice-dismiss").addEventListener("click", function () {
+                    localStorage.setItem(KEY, "1");
+                    notice.hidden = true;
+                });
+            })();
+        </script>
+
     </div>
     </body>
 </html>
