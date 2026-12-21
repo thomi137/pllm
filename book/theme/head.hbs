@@ -50,6 +50,23 @@
       font-family: 'Inter', 'Liberation Sans', 'Noto Sans', sans-serif;
   }
 
+  /* Part titles (the unlinked "# Heading" groupings in SUMMARY.md) read as
+     section heads over the chapters they group; a touch bigger than the
+     chapter links beneath them makes that grouping visible at a glance. */
+  .chapter li.part-title {
+      font-size: 1.15em;
+  }
+
+  /* Copyright + last-updated: secondary info, so smaller and tighter than
+     body text, not competing with it for attention. */
+  .content .copyright {
+      font-size: 0.8em;
+      line-height: 1.3;
+  }
+  .content .copyright p {
+      margin: 0.2em 0;
+  }
+
   /* Every figure exists twice (pllm-plot draws a light and a dark palette,
      not one inverted). Show the one that matches mdbook's theme class on
      <html>: coal, navy and ayu are its dark themes. */
