@@ -55,7 +55,7 @@ order from 1 to $n$ scale what it inherited by its freed share and add its
 own discounted counts.
 
 **The discount** is not tuned. It comes from the counts themselves, by a
-formula of Ney, Essen and Kneser (1994) that
+formula of [Ney, Essen & Kneser (1994)][ney1994] that
 [Chen & Goodman][chen1999] also use:
 
 $$D_k = \frac{n_1}{n_1 + 2\,n_2}$$

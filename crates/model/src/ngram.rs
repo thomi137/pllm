@@ -7,8 +7,8 @@
 //! n − 1 tokens, and it only knows contexts it has seen verbatim.
 //!
 //! **Smoothing** decides what the model says about a context it has seen
-//! rarely or never. Interpolated Kneser-Ney (Kneser & Ney 1995; Chen &
-//! Goodman 1999; formula as in Goodman 2001, section 2) does it in two
+//! rarely or never. Interpolated Kneser-Ney ([Kneser & Ney 1995]; [Chen &
+//! Goodman 1999]; formula as in [Goodman 2001], section 2) does it in two
 //! moves:
 //!
 //! 1. **Absolute discounting.** Every count of a context gives up a fixed
@@ -38,7 +38,7 @@
 //! term is exactly the mass the discounts freed, so every P_k sums to 1.
 //!
 //! D_k = n1 / (n1 + 2·n2), with n1 and n2 the number of k-grams counted
-//! exactly once and exactly twice (Ney, Essen & Kneser 1994). Counts are
+//! exactly once and exactly twice ([Ney, Essen & Kneser 1994]). Counts are
 //! whole numbers ≥ 1 and D_k ≤ 1, so c − D_k is never negative. If no
 //! k-gram was counted once, the formula gives 0, which would leave no mass
 //! for unseen tokens; D_k is then 0.5.
@@ -48,6 +48,11 @@
 //! of a k-gram is then `key / V`, its last token `key % V`, and the same
 //! k-gram without its oldest token `key % V^(k−1)`. V^n must fit into 64
 //! bits: n ≤ 6 for V = 1156.
+//!
+//! [Ney, Essen & Kneser 1994]: https://www.sciencedirect.com/science/article/abs/pii/S0885230884710011
+//! [Kneser & Ney 1995]: https://doi.org/10.1109/ICASSP.1995.479394
+//! [Chen & Goodman 1999]: https://doi.org/10.1006/csla.1999.0128
+//! [Goodman 2001]: https://arxiv.org/abs/cs/0108005
 
 use std::collections::HashMap;
 

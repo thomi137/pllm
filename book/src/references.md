@@ -55,6 +55,10 @@
 - Press & Wolf (2016), *Using the Output Embedding to
   Improve Language Models*,
   [arXiv:1608.05859][press2016] — weight tying
+- Ney, Essen & Kneser (1994), *On Structuring Probabilistic Dependences in
+  Stochastic Language Modelling*, Computer Speech & Language 8,
+  [ScienceDirect][ney1994] — absolute discounting, and the discount
+  $D = n_1 / (n_1 + 2 n_2)$ estimated from the counts
 - Kneser & Ney (1995), *Improved Backing-off for M-gram Language
   Modeling*, ICASSP, [doi:10.1109/ICASSP.1995.479394][kneser1995] —
   continuation counts for the lower orders

@@ -479,7 +479,8 @@ their own and keep the old counting.
 
 **Decision.** `model::ngram::Ngram` counts every n-gram of the training text
 and smooths with interpolated Kneser-Ney, one discount per order,
-D = n1 / (n1 + 2·n2). It implements `LanguageModel`: `forward` returns ln P,
+D = n1 / (n1 + 2·n2)
+([Ney, Essen & Kneser 1994](https://www.sciencedirect.com/science/article/abs/pii/S0885230884710011)). It implements `LanguageModel`: `forward` returns ln P,
 so the shared cross-entropy, `estimate_loss` and `generate` work unchanged.
 `pllm train --ngram N` counts instead of training, measures train and val
 loss with the same evaluation batches a transformer gets at step 0, and
@@ -497,12 +498,14 @@ apart; `generate` only sees the `LanguageModel` contract.
 
 **Why Kneser-Ney.** It gives proper probabilities (every distribution sums
 to 1, nothing is 0), so the val loss is honest and comparable with the
-transformer's. It is the standard (Chen & Goodman 1999). Add-one smoothing
+transformer's. It is the standard
+([Chen & Goodman 1999](https://doi.org/10.1006/csla.1999.0128)). Add-one smoothing
 is simpler and far worse; "stupid backoff" is not a probability at all, and
 its cross-entropy would mean nothing. Interpolated rather than backoff:
 every order contributes, which is also what makes the recursion short.
 Plain rather than modified KN (three discounts per order): one discount is
-enough to show the idea, and the difference is small (Goodman 2001).
+enough to show the idea, and the difference is small
+([Goodman 2001](https://arxiv.org/abs/cs/0108005)).
 
 **Why only the top-order counts are stored.** Everything else is derived on
 load: continuation counts of order k are the number of distinct
